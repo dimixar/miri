@@ -13,7 +13,7 @@
   "workspace_auto_back_and_forth": false,
   "minimum_workspace_count": 1,
   "focus_alignment": "default",
-  "new_window_position": "after_active",
+  "new_window_position": "intelligent",
   "drag_scroll_speed_percent": 100,
   "manual_floating_outline_enabled": true,
   "manual_floating_outline_thickness": 2,

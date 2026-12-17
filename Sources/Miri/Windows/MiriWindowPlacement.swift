@@ -3,28 +3,51 @@ import CoreGraphics
 import Foundation
 
 extension Miri {
-    func insertNewWindow(_ window: ManagedWindow, applyLayout: Bool = true, focusNewWindow: Bool = true) {
+    func insertNewWindow(_ window: ManagedWindow, applyLayout: Bool = true,
+                         focusNewWindow: Bool = true, liveInsertion: Bool = true, columnID: UUID = UUID()) {
         let workspace = targetWorkspace(for: window)
         workspace.clampFocus()
 
-        let insertionIndex = newWindowInsertionIndex(in: workspace, for: window)
-        insertWindow(window, in: workspace, at: insertionIndex, applyLayout: applyLayout, focusNewWindow: focusNewWindow)
+        let position = rule(for: window)?.openPosition ?? newWindowPosition
+        if liveInsertion, position == .intelligent, !workspace.isEmpty, windowManagement.fullscreenState(in: workspace) == .off {
+            let viewport = currentViewport()
+            let before = placementSnapshot(in: workspace, viewport: viewport)
+            if let plan = before.insertion(for: window.placementApp) {
+                insertWindow(window, in: workspace, at: plan.index, applyLayout: false,
+                             focusNewWindow: focusNewWindow, columnID: columnID)
+                let pin = StripPin(column: columnID, slot: plan.anchor, edge: plan.edge)
+                if focusNewWindow {
+                    let desired = placementOffset(in: workspace, viewport: viewport, before: before, pin: pin, focus: plan.index)
+                    windowManagement.setScrollOffset(desired, in: workspace)
+                } else {
+                    preserveWorkingPosition(in: workspace, viewport: viewport, before: before)
+                }
+                let after = stripSnapshot(in: workspace, viewport: viewport, recent: [])
+                workspace.stripMemory.rememberInsertion(pin, in: workspace, before: before, after: after,
+                    alignment: focusAlignment, focused: focusNewWindow)
+                if applyLayout { projectLayout(focusActiveWindow: focusNewWindow) }
+                return
+            }
+        }
+        let insertionIndex = fallbackInsertionIndex(in: workspace, position: position)
+        insertWindow(window, in: workspace, at: insertionIndex, applyLayout: applyLayout,
+                     focusNewWindow: focusNewWindow, columnID: columnID)
     }
 
     func insertRestoredWindowNearFocused(
         _ window: ManagedWindow,
         applyLayout: Bool = true,
-        focusNewWindow: Bool = false
+        focusNewWindow: Bool = false,
+        liveInsertion: Bool = true
     ) {
         if windowManagement.restoreRemovedRow(window, focus: focusNewWindow, capacity: configStore.effectiveConfig.rowsPerColumn ?? 1)
             || windowManagement.restorePendingPersistentRow(window, identity: persistentIdentity(for:), focus: focusNewWindow, capacity: configStore.effectiveConfig.rowsPerColumn ?? 1) {
             if applyLayout { projectLayout(focusActiveWindow: focusNewWindow) }
             return
         }
-        let workspace = activeWorkspaceObject() ?? targetWorkspace(for: window)
-        workspace.clampFocus()
-        let insertionIndex = workspace.columns.isEmpty ? 0 : min(workspace.activeColumn + 1, workspace.columns.count)
-        insertWindow(window, in: workspace, at: insertionIndex, applyLayout: applyLayout, focusNewWindow: focusNewWindow)
+        // New discoveries also reach this path. Only actual restores bypass
+        // placement; discovery itself must not select a workspace.
+        insertNewWindow(window, applyLayout: applyLayout, focusNewWindow: focusNewWindow, liveInsertion: liveInsertion)
     }
 
     func insertWindow(
@@ -32,10 +55,11 @@ extension Miri {
         in workspace: Workspace,
         at insertionIndex: Int,
         applyLayout: Bool,
-        focusNewWindow: Bool
+        focusNewWindow: Bool,
+        columnID: UUID = UUID()
     ) {
         let completedEmptyWorkspaceProtection = windowManagement.emptyWorkspaceFocusAuthority === workspace
-        _ = windowManagement.insert(window, in: workspace, at: insertionIndex, focus: focusNewWindow)
+        _ = windowManagement.insert(window, in: workspace, at: insertionIndex, focus: focusNewWindow, columnID: columnID)
         if completedEmptyWorkspaceProtection {
             debugLog("empty workspace focus protection completed reason=window-inserted")
         }
@@ -59,15 +83,15 @@ extension Miri {
         windowManagement.ensureWorkspaceExists(index)
     }
 
-    func newWindowInsertionIndex(in workspace: Workspace, for window: ManagedWindow) -> Int {
+    private func fallbackInsertionIndex(in workspace: Workspace, position: NewWindowPosition) -> Int {
         guard !workspace.columns.isEmpty else {
             return 0
         }
 
-        switch rule(for: window)?.openPosition ?? newWindowPosition {
+        switch position {
         case .beforeActive:
             return min(max(workspace.activeColumn, 0), workspace.columns.count)
-        case .afterActive:
+        case .afterActive, .intelligent:
             return min(max(workspace.activeColumn + 1, 0), workspace.columns.count)
         case .end:
             return workspace.columns.count
@@ -82,6 +106,16 @@ extension Miri {
     }
 
     func removeWindow(_ window: ManagedWindow, preferRightFocus: Bool = false) {
+        removeStripWindows([window], preferRightFocus: preferRightFocus)
+    }
+
+    // A transfer (fullscreen, floating or Space transition) isn't a close.
+    func detachForTransfer(_ window: ManagedWindow, preferRightFocus: Bool = false) {
+        detachWindow(window, preferRightFocus: preferRightFocus)
+        reconcileWorkspaceCapacity()
+    }
+
+    func detachWindow(_ window: ManagedWindow, preferRightFocus: Bool) {
         if mouseInteractionController.session?.window === window {
             cancelMouseInteraction()
         }
@@ -89,7 +123,6 @@ extension Miri {
         layoutController.removeTracking(for: window)
         windowManagement.clearPendingFullscreenOSTransition(for: id)
         windowManagement.remove(window, preferRightFocus: preferRightFocus)
-        reconcileWorkspaceCapacity()
     }
 
     func rememberFullscreenOSWindowState(_ window: ManagedWindow) {
@@ -187,6 +220,11 @@ extension Miri {
 
     func rememberMinimizedWindowState(_ window: ManagedWindow) {
         guard let location = tiledWindowLocation(for: window.element) else {
+            return
+        }
+        if usesIntelligentPlacement(for: window) {
+            temporaryPlacements.remember(window, in: location.workspace, contextID: windowManagement.activeLogicalSpaceContextID,
+                                         workspaceIndex: location.workspaceIndex, visibleWidthRatio: widthRatio(for: window))
             return
         }
         windowManagement.rememberMinimizedState(

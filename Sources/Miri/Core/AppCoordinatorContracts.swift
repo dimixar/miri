@@ -156,6 +156,7 @@ enum WorkspaceEvent {
 
 enum WindowEvent {
     case accessibilityNotification(name: String, element: AXUIElement)
+    case destructionBatchDue(pid: pid_t)
     case notificationCenterChanged
     case notificationAttentionChanged
     case reconciliationRequested(ReconciliationIntent)

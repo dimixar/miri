@@ -33,6 +33,7 @@ final class WindowObservationController: NSObject {
     private var launchMissingWindowSince: [pid_t: [ObjectIdentifier: CFAbsoluteTime]] = [:]
     private var pendingCreationSettleGenerations: [pid_t: UInt64] = [:]
     private var creationSettleGeneration: UInt64 = 0
+    private var destroyed: [pid_t: (token: UUID, elements: [AXUIElement])] = [:]
     private var lastPlaceholderProbeAt: [pid_t: CFAbsoluteTime] = [:]
     private(set) var transientWindowActive = false
     private var transientWindowStateCheckedAt: CFAbsoluteTime = 0
@@ -127,6 +128,30 @@ final class WindowObservationController: NSObject {
         axOperations.remove(pid: pid)
         pendingCreationSettleGenerations.removeValue(forKey: pid)
         lastPlaceholderProbeAt.removeValue(forKey: pid)
+        destroyed.removeValue(forKey: pid)
+    }
+
+    /// AX can send several destructions before NSWorkspace reports a quit.
+    /// Batch the current delivery burst, not a timed wait on every single close.
+    func queueDestruction(_ element: AXUIElement, pid: pid_t) {
+        if destroyed[pid] != nil {
+            destroyed[pid]?.elements.append(element)
+            return
+        }
+        let token = UUID()
+        destroyed[pid] = (token, [element])
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.destroyed[pid]?.token == token else { return }
+            self.emit(.windows(.destructionBatchDue(pid: pid)))
+        }
+    }
+
+    func destructionPending(_ element: AXUIElement, pid: pid_t) -> Bool {
+        destroyed[pid]?.elements.contains { CFEqual($0, element) } == true
+    }
+
+    func takeDestroyedWindows(pid: pid_t) -> [AXUIElement] {
+        destroyed.removeValue(forKey: pid)?.elements ?? []
     }
 
     func scheduleFocusedWindowProbe(reason: String, delay: TimeInterval = 0.08) {
@@ -289,6 +314,7 @@ final class WindowObservationController: NSObject {
         for pid in pids { stateGenerations[pid] = generation }
         globalStateGeneration &+= 1
         focusedWindowProbeGeneration &+= 1
+        destroyed.removeAll()
         pendingCreationSettleGenerations.removeAll()
     }
 
@@ -422,6 +448,7 @@ final class WindowObservationController: NSObject {
         activeRescanTimer = nil
         launchSettlingTimer = nil
         activeRescanPIDs.removeAll()
+        destroyed.removeAll()
         pendingCreationSettleGenerations.removeAll()
     }
 }

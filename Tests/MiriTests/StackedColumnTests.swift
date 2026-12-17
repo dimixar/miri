@@ -203,8 +203,9 @@ final class StackedColumnTests: XCTestCase {
             let miri = try coordinator()
             let workspace = try XCTUnwrap(miri.activeWorkspaceObject())
             let first = window(1, width: 0.3), second = window(2, width: 0.7)
-            miri.insertNewWindow(first, applyLayout: false)
-            miri.insertNewWindow(second, applyLayout: false)
+            // Set up a right-hand source explicitly, independent of the configured insertion policy.
+            miri.insertWindow(first, in: workspace, at: 0, applyLayout: false, focusNewWindow: true)
+            miri.insertWindow(second, in: workspace, at: 1, applyLayout: false, focusNewWindow: true)
             XCTAssertTrue(miri.windowManagement.moveActiveWindowHorizontally(by: -1, capacity: 3))
             XCTAssertEqual(miri.widthRatio(for: second), 0.3)
             XCTAssertEqual(second.manualWidthRatio, 0.7, "Joining must preserve the standalone preference")

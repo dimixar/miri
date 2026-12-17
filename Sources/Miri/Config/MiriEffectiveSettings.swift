@@ -47,7 +47,7 @@ extension Miri {
     }
 
     var newWindowPosition: NewWindowPosition {
-        configStore.effectiveConfig.newWindowPosition ?? MiriConfig.fallback.newWindowPosition ?? .afterActive
+        configStore.effectiveConfig.newWindowPosition ?? MiriConfig.fallback.newWindowPosition ?? .intelligent
     }
 
     var dragScrollSpeedPercent: Int {

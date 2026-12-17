@@ -11,7 +11,13 @@ final class ManagedWindow {
     var bundleID: String?
     var appName: String
     var title: String
+    var placementApp: String {
+        if let bundleID, !bundleID.isEmpty { return bundleID }
+        return "pid:\(pid)"
+    }
     var isMinimized = false
+    // AX can report both edges before a layout lock admits the next scan.
+    var pendingTemporaryRemoval = false
     var fullscreenOS = false
     var fullscreenLayout = false
     var manualWidthRatio: CGFloat?
@@ -121,6 +127,7 @@ final class Column {
 
 @MainActor
 final class Workspace {
+    let stripMemory = StripMemory()
     var columns: [Column] = []
     var activeColumn: Int = 0
     var scrollOffset: CGFloat?

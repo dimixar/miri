@@ -32,6 +32,7 @@ enum FocusAlignment: String, Codable, Hashable {
 }
 
 enum NewWindowPosition: String, Codable, Hashable {
+    case intelligent
     case beforeActive = "before_active"
     case afterActive = "after_active"
     case end
@@ -207,7 +208,7 @@ struct MiriConfig: Codable {
         workspaceAutoBackAndForth: false,
         minimumWorkspaceCount: 1,
         focusAlignment: .default,
-        newWindowPosition: .afterActive,
+        newWindowPosition: .intelligent,
         dragScrollSpeedPercent: 100,
         manualFloatingOutlineEnabled: true,
         manualFloatingOutlineThickness: 2,

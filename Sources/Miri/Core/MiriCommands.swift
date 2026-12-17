@@ -340,7 +340,9 @@ extension Miri {
         // offset, so an already-visible target does not realign the strip.
         let scrollOffset = horizontalCameraOffset(for: workspace, viewport: viewport)
         let source = workspace.activeWindow
+        workspace.stripMemory.noteFocus(in: workspace)
         windowManagement.setActiveColumn(workspace.activeColumn + delta, in: workspace)
+        workspace.stripMemory.noteFocus(in: workspace)
         focusClosestRow(in: workspace, to: source, viewport: viewport)
         windowManagement.setScrollOffset(scrollOffset, in: workspace)
         revealActiveColumnIfNeeded(in: workspace, viewport: viewport)
@@ -350,7 +352,9 @@ extension Miri {
         guard let workspace = activeWorkspaceObject(),
               layoutFullscreenMode == .perWindow || windowManagement.fullscreenState(in: workspace) == .off else { return false }
         let source = workspace.activeWindow
+        workspace.stripMemory.noteFocus(in: workspace)
         let result = windowManagement.focusColumn(at: requestedIndex)
+        workspace.stripMemory.noteFocus(in: workspace)
         focusClosestRow(in: workspace, to: source, viewport: currentViewport())
         if result.target < result.source {
             lastHorizontalFocusDirection = -1

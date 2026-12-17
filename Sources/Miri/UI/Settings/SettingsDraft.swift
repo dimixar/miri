@@ -74,7 +74,7 @@ struct SettingsDraft: Equatable {
         fullscreenVerticalNavigation = stackedConfig.fullscreenVerticalNavigation ?? .switchWorkspaces
         widthResizeMode = config.widthResizeMode ?? fallback.widthResizeMode ?? .default
         focusAlignment = config.focusAlignment ?? fallback.focusAlignment ?? .default
-        newWindowPosition = config.newWindowPosition ?? fallback.newWindowPosition ?? .afterActive
+        newWindowPosition = config.newWindowPosition ?? fallback.newWindowPosition ?? .intelligent
         minimumWorkspaceCount = config.minimumWorkspaceCount ?? fallback.minimumWorkspaceCount ?? 1
         workspaceAutoBackAndForth = config.workspaceAutoBackAndForth ?? fallback.workspaceAutoBackAndForth ?? false
         dragScrollSpeedPercent = config.dragScrollSpeedPercent ?? fallback.dragScrollSpeedPercent ?? 100

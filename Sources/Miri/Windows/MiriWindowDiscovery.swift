@@ -18,6 +18,7 @@ struct DiscoveredWindowObservation {
 private struct WindowDiscoverySnapshot {
     let observations: [DiscoveredWindowObservation]
     let unavailablePIDs: Set<pid_t>
+    var stalePIDs: Set<pid_t> = []
 }
 
 private struct MissingWindowContext {
@@ -29,6 +30,7 @@ private struct MissingWindowContext {
 private struct MissingWindowResult {
     let changed: Bool
     let removedActive: Bool
+    let recoveredFocus: Bool
     let canSaveLogicalSpace: Bool
 }
 
@@ -40,6 +42,7 @@ final class FullWindowDiscoveryAccumulator {
     var pendingPIDs: Set<pid_t>
     var observations: [DiscoveredWindowObservation] = []
     var unavailablePIDs = Set<pid_t>()
+    private(set) var stalePIDs = Set<pid_t>()
     var finished = false
 
     init(generation: UInt64, pids: Set<pid_t>, completion: @escaping (Bool) -> Void) {
@@ -55,6 +58,19 @@ final class FullWindowDiscoveryAccumulator {
         remaining -= 1
         if remaining == 0 { finished = true }
         return finished
+    }
+
+    /// An early PID can change again while we are still waiting for a slow
+    /// sibling. Its old result must neither resurrect a minimize nor remove
+    /// a window already admitted by a more recent focus read.
+    func discardStaleResults(since generations: [pid_t: UInt64], using observation: WindowObservationController) {
+        let stale = Set(generations.compactMap { pid, generation in
+            observation.stateGeneration(for: pid) == generation ? nil : pid
+        })
+        guard !stale.isEmpty else { return }
+        observations.removeAll { stale.contains($0.pid) }
+        stalePIDs.formUnion(stale)
+        unavailablePIDs.formUnion(stale)
     }
 
     func expirePendingPIDs() -> Set<pid_t> {
@@ -346,21 +362,30 @@ extension Miri {
             }
             let observations = self.discoveredWindows(from: snapshot, app: liveApp)
             let discovered = self.canonicalWindows(from: observations)
+            // Activation can arrive while a minimized window is still absent
+            // from the model. Re-read focus after discovery, even if a passive
+            // scan got here first. Never activate a background application.
+            let returning = self.hasFrontmostReturn(in: discovered)
             let changed = self.reconcileDiscoveredWindows(
                 discovered,
                 replacingPID: pid,
                 layoutLockDelay: 0.08,
-                applyLayout: !mayAdoptFocused,
+                applyLayout: !mayAdoptFocused && !returning,
                 enumerationComplete: snapshot.enumerationComplete
             )
-            if mayAdoptFocused {
+            if mayAdoptFocused || returning {
                 self.requestFocusedWindowAdoption(
                     pid: pid,
                     applyLayout: false,
                     animateIfSameWorkspace: true,
+                    forceLayoutIfAlreadyFocused: returning,
+                    allowCachedFallback: !returning,
                     reason: "targeted-reconciliation"
                 ) { [weak self] adopted in
                     guard let self else { return }
+                    if returning && !adopted {
+                        self.windowManagement.observation.scheduleFocusedWindowProbe(reason: "window-return")
+                    }
                     if changed || adopted {
                         // Activation reconciliation is also a projection
                         // barrier: the focused window may already be Miri's
@@ -372,25 +397,22 @@ extension Miri {
         }
     }
 
-    func removeVanishedWindows(forPID pid: pid_t, adoptFocused: Bool, reason: String) {
-        var changed = false
-        var removedActive = false
-
-        for window in allWindows().filter({ $0.pid == pid }) {
-            let result = reconcileMissingWindow(
-                window,
-                context: MissingWindowContext(
-                    isFullScan: false,
-                    axEnumerationUnavailable: true,
-                    reason: reason
-                )
-            )
-            changed = result.changed || changed
-            removedActive = result.removedActive || removedActive
+    private func hasFrontmostReturn(in discovered: [ManagedWindow]) -> Bool {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+        let pending = tiledWindows().filter { $0.pid == pid && $0.pendingTemporaryRemoval }
+        return discovered.contains { found in
+            found.pid == pid && (temporaryPlacements.contains(found.element)
+                || pending.contains { sameWindow($0.element, found.element) })
         }
+    }
 
-        if changed {
-            projectLayout(focusActiveWindow: adoptFocused || removedActive, layoutLockDelay: 0.02)
+    func removeVanishedWindows(forPID pid: pid_t, adoptFocused: Bool, reason: String) {
+        let missing = allWindows().filter { $0.pid == pid }
+        let result = reconcileMissingWindows(missing) { _ in
+            MissingWindowContext(isFullScan: false, axEnumerationUnavailable: true, reason: reason)
+        }
+        if result.changed {
+            projectLayout(focusActiveWindow: adoptFocused || result.removedActive, layoutLockDelay: 0.02)
             saveActiveLogicalSpaceContext()
         }
     }
@@ -414,29 +436,18 @@ extension Miri {
             return changed
         }
 
-        var shouldSaveLogicalSpaceContext = true
-
         for found in discovered {
             noteAppLaunchSettlingWindowObserved(found)
         }
 
-        for window in allWindows().filter({ $0.pid == pid }) {
-            if discovered.contains(where: { sameWindow($0.element, window.element) }) {
-                continue
-            }
-            guard enumerationComplete else { continue }
-
-            let result = reconcileMissingWindow(
-                window,
-                context: MissingWindowContext(
-                    isFullScan: false,
-                    axEnumerationUnavailable: false,
-                    reason: "valid-ax-enumeration"
-                )
-            )
-            changed = result.changed || changed
-            shouldSaveLogicalSpaceContext = result.canSaveLogicalSpace && shouldSaveLogicalSpaceContext
+        let missing = allWindows().filter { window in
+            enumerationComplete && window.pid == pid && !discovered.contains { sameWindow($0.element, window.element) }
         }
+        let result = reconcileMissingWindows(missing) { _ in
+            MissingWindowContext(isFullScan: false, axEnumerationUnavailable: false, reason: "valid-ax-enumeration")
+        }
+        changed = result.changed || changed
+        let shouldSaveLogicalSpaceContext = result.canSaveLogicalSpace
 
         for found in discovered {
             changed = upsertDiscoveredWindow(found) || changed
@@ -444,7 +455,7 @@ extension Miri {
 
         reconcileWorkspaceCapacity()
         if changed, applyLayout {
-            projectLayout(focusActiveWindow: false, layoutLockDelay: layoutLockDelay)
+            projectLayout(focusActiveWindow: result.recoveredFocus, layoutLockDelay: layoutLockDelay)
         }
         if changed && shouldSaveLogicalSpaceContext {
             saveActiveLogicalSpaceContext()
@@ -452,9 +463,25 @@ extension Miri {
         return changed
     }
 
+    /// A fast minimize/restore or hide/show can complete while layout is locked.
+    /// A positive scan then contains the very same AX identity, not a missing
+    /// window. Finish the observed removal before treating it as an appearance.
+    private func finishDeferredRemoval(of window: ManagedWindow) {
+        let batch = tiledWindows().filter { $0.pid == window.pid && $0.pendingTemporaryRemoval }
+        for item in batch {
+            item.pendingTemporaryRemoval = false
+            rememberMinimizedWindowState(item)
+        }
+        removeStripWindows(batch, temporary: Set(batch.map(ObjectIdentifier.init)))
+    }
+
     @discardableResult
-    func upsertDiscoveredWindow(_ found: ManagedWindow) -> Bool {
-        if let existing = allWindows().first(where: { sameWindow($0.element, found.element) }) {
+    func upsertDiscoveredWindow(_ found: ManagedWindow, liveInsertion: Bool = true) -> Bool {
+        let known = allWindows().first(where: { sameWindow($0.element, found.element) })
+        if let known, known.pendingTemporaryRemoval, liveInsertion {
+            finishDeferredRemoval(of: known)
+        } else if let existing = known {
+            existing.pendingTemporaryRemoval = false
             windowManagement.clearPendingFullscreenOSTransition(for: ObjectIdentifier(existing))
             consumeBufferedWindowIfNeeded(existing)
             let previousBehavior = behavior(for: existing)
@@ -473,7 +500,7 @@ extension Miri {
 
             let nextBehavior = behavior(for: existing)
             if nextBehavior == .ignore {
-                removeWindow(existing)
+                detachForTransfer(existing)
                 return true
             }
             let shouldFloat = nextBehavior == .float
@@ -481,39 +508,55 @@ extension Miri {
             guard previousBehavior != nextBehavior || shouldFloat != isFloating else {
                 return windowIDEnriched
             }
-            removeWindow(existing)
+            detachForTransfer(existing)
             if shouldFloat {
                 insertFloatingWindow(existing, applyLayout: false)
             } else {
-                insertNewWindow(existing, applyLayout: false, focusNewWindow: false)
+                insertNewWindow(existing, applyLayout: false, focusNewWindow: false, liveInsertion: false)
             }
             return true
         }
 
+        let buffered = found.windowID.map { windowManagement.spaceBufferedWindows[$0] != nil } ?? false
         consumeBufferedWindowIfNeeded(found)
         windowManagement.restoreManualWindowState(to: found)
         if behavior(for: found) == .float {
             insertFloatingWindow(found, applyLayout: false)
         } else {
+            if liveInsertion, !buffered,
+               let columnID = temporaryPlacements.takeAppearingColumn(found, using: windowManagement) {
+                windowManagement.forgetRemovedRow(found.element)
+                insertNewWindow(found, applyLayout: false, focusNewWindow: false, columnID: columnID)
+                return true
+            }
+            if restoreTemporaryPlacement(found) {
+                windowManagement.forgetRemovedRow(found.element)
+                return true
+            }
             restoreMinimizedWindowStateIfAvailable(for: found)
             // Discovery mutates lifecycle state only. A separate current,
             // frontmost-validated focused-window read decides focus afterward.
             insertRestoredWindowNearFocused(
                 found,
                 applyLayout: false,
-                focusNewWindow: false
+                focusNewWindow: false,
+                liveInsertion: liveInsertion && !buffered
             )
         }
         return true
     }
 
     func removeWindows(forPID pid: pid_t, applyLayout: Bool = true) {
-        let cleanup = windowManagement.removeGlobally(pid: pid)
+        let departing = windowManagement.logicalSpaceContexts.flatMap(\.workspaces).flatMap(\.windows).filter { $0.pid == pid }
+        let removedFocus = activeWindow().map { $0.pid == pid && usesIntelligentPlacement(for: $0) } ?? false
+        let cleanup = withStripRecovery(for: departing, globally: true) {
+            windowManagement.removeGlobally(pid: pid)
+        }
         for window in cleanup.removedWindows { layoutController.removeTracking(for: window) }
         reconcileWorkspaceCapacity()
         windowManagement.observation.removeApplication(pid: pid)
         if cleanup.changed, applyLayout {
-            projectLayout(focusActiveWindow: false, layoutLockDelay: 0.08)
+            projectLayout(focusActiveWindow: removedFocus, layoutLockDelay: 0.08)
             saveActiveLogicalSpaceContext()
         } else if cleanup.changed {
             saveActiveLogicalSpaceContext()
@@ -569,7 +612,7 @@ extension Miri {
             startObservingApp(pid: app.processIdentifier)
         }
         let apps = regularApps.filter { !$0.isHidden }
-        let stateGenerations = Dictionary(uniqueKeysWithValues: apps.map {
+        let stateGenerations = Dictionary(uniqueKeysWithValues: regularApps.map {
             ($0.processIdentifier, windowManagement.observation.stateGeneration(for: $0.processIdentifier))
         })
         let accumulator = FullWindowDiscoveryAccumulator(
@@ -595,11 +638,13 @@ extension Miri {
                   generation == self.fullWindowScanGeneration
             else { return }
             let expiredPIDs = accumulator.expirePendingPIDs()
+            accumulator.discardStaleResults(since: stateGenerations, using: self.windowManagement.observation)
             self.debugLog("full rescan deadline exhausted unavailablePIDs=\(expiredPIDs.sorted())")
             self.completeRescanWindows(
                 WindowDiscoverySnapshot(
                     observations: accumulator.observations,
-                    unavailablePIDs: accumulator.unavailablePIDs
+                    unavailablePIDs: accumulator.unavailablePIDs,
+                    stalePIDs: accumulator.stalePIDs
                 ),
                 adoptFocused: adoptFocused,
                 completion: accumulator.completion
@@ -648,10 +693,12 @@ extension Miri {
                 // A PID that terminated or became hidden during the scan is
                 // intentionally absent and can be reconciled as unavailable=false.
                 guard accumulator.recordCompletion(pid: pid) else { return }
+                accumulator.discardStaleResults(since: stateGenerations, using: self.windowManagement.observation)
                 self.completeRescanWindows(
                     WindowDiscoverySnapshot(
                         observations: accumulator.observations,
-                        unavailablePIDs: accumulator.unavailablePIDs
+                        unavailablePIDs: accumulator.unavailablePIDs,
+                        stalePIDs: accumulator.stalePIDs
                     ),
                     adoptFocused: adoptFocused,
                     completion: accumulator.completion
@@ -680,7 +727,7 @@ extension Miri {
         }
 
         let discovered = canonicalWindows(from: discovery.observations)
-        for pid in discovery.unavailablePIDs {
+        for pid in discovery.unavailablePIDs.subtracting(discovery.stalePIDs) {
             if let app = NSRunningApplication(processIdentifier: pid) {
                 // Bounded full reads can intentionally return partial progress.
                 // Reuse the launch-settling retry window so a large healthy app
@@ -738,7 +785,6 @@ extension Miri {
         var changed = switchedLogicalSpace
             || restoredPersistentLogicalSpace
             || restoredFullscreenExit
-        var shouldSaveLogicalSpaceContext = true
 
         if likelyBulkTransientDisappearance(discovered: stabilityDiscovered) {
             debugLog("freezing logical macOS space during bulk transient disappearance visible=\(discoveredSignature(discovered).count) known=\(currentLogicalSpaceSignature().count)")
@@ -750,23 +796,22 @@ extension Miri {
             return
         }
 
-        for window in allWindows() {
-            if !discovered.contains(where: { sameWindow($0.element, window.element) }) {
-                let result = reconcileMissingWindow(
-                    window,
-                    context: MissingWindowContext(
-                        isFullScan: true,
-                        axEnumerationUnavailable: discovery.unavailablePIDs.contains(window.pid),
-                        reason: "full-rescan"
-                    )
-                )
-                changed = result.changed || changed
-                shouldSaveLogicalSpaceContext = result.canSaveLogicalSpace && shouldSaveLogicalSpaceContext
-            }
+        let missing = allWindows().filter { window in
+            !discovery.stalePIDs.contains(window.pid) && !discovered.contains { sameWindow($0.element, window.element) }
         }
+        let result = reconcileMissingWindows(missing) { window in
+            MissingWindowContext(isFullScan: true, axEnumerationUnavailable: discovery.unavailablePIDs.contains(window.pid),
+                                 reason: "full-rescan")
+        }
+        changed = result.changed || changed
+        let shouldSaveLogicalSpaceContext = result.canSaveLogicalSpace
 
+        // A startup/Space rebuild is not a sequence of user opens. None of
+        // its partially rebuilt views should become an insertion return point.
+        let liveInsertion = !switchedLogicalSpace && !restoredPersistentLogicalSpace && !tiledWindows().isEmpty
+        let returning = liveInsertion && hasFrontmostReturn(in: discovered)
         for found in discovered {
-            changed = upsertDiscoveredWindow(found) || changed
+            changed = upsertDiscoveredWindow(found, liveInsertion: liveInsertion) || changed
         }
 
         let restoredPersistentLayout = applyPersistentLayoutSnapshotIfNeeded(
@@ -774,7 +819,7 @@ extension Miri {
         )
         reconcileWorkspaceCapacity()
 
-        if adoptFocused {
+        if adoptFocused || returning {
             let layoutDelay = restoredPersistentLayout ? 0.4 : 0.08
             if fullscreenSpaceChangeGuardIsActive() {
                 enforceFullscreenSpaceGuardWorkspace()
@@ -790,6 +835,8 @@ extension Miri {
                     pid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                     applyLayout: false,
                     animateIfSameWorkspace: false,
+                    forceLayoutIfAlreadyFocused: returning,
+                    allowCachedFallback: !returning,
                     reason: "full-reconciliation"
                 ) { [weak self] adopted in
                     guard let self,
@@ -799,7 +846,10 @@ extension Miri {
                         completion(false)
                         return
                     }
-                    let restoredPersistentFocus = !adopted
+                    if returning && !adopted {
+                        self.windowManagement.observation.scheduleFocusedWindowProbe(reason: "window-return")
+                    }
+                    let restoredPersistentFocus = !returning && !adopted
                         && self.focusStateGeneration == focusRequestGeneration
                         && self.restorePersistentFocusedWindow()
                     self.projectLayout(
@@ -814,7 +864,8 @@ extension Miri {
                 return
             }
         } else if changed || restoredPersistentLayout {
-            projectLayout(focusActiveWindow: false, layoutLockDelay: restoredPersistentLayout ? 0.4 : 0.08)
+            let recoverFocus = result.recoveredFocus && liveInsertion && !restoredPersistentLayout
+            projectLayout(focusActiveWindow: recoverFocus, layoutLockDelay: restoredPersistentLayout ? 0.4 : 0.08)
         }
         if shouldSaveLogicalSpaceContext {
             saveActiveLogicalSpaceContext()
@@ -829,7 +880,7 @@ extension Miri {
         let now = CFAbsoluteTimeGetCurrent()
         let identity = ObjectIdentifier(window)
         let runningApp = NSRunningApplication(processIdentifier: window.pid)
-        let temporarilyHidden = runningApp?.isHidden == true || window.isMinimized
+        let temporarilyHidden = runningApp?.isHidden == true || window.isMinimized || window.pendingTemporaryRemoval
         let pendingFullscreenWithinGrace = windowManagement
             .pendingFullscreenOSTransition(for: identity)
             .map { now - $0 < fullscreenTransitionGrace } == true
@@ -837,7 +888,7 @@ extension Miri {
         let fullscreen = window.fullscreenOS
         let behaviorIsIgnored = behavior(for: window) == .ignore
         let fullscreenGuardActive = now < fullscreenTransitionGuardUntil
-        let appearsInUnknownSpace = windowAppearsInUnknownSpace(window)
+        let appearsInUnknownSpace = !temporarilyHidden && windowAppearsInUnknownSpace(window)
         let eligibleForLaunchDeferral = !(context.axEnumerationUnavailable && hasCGInfo)
             && !fullscreen
             && !pendingFullscreenWithinGrace
@@ -868,43 +919,54 @@ extension Miri {
         ))
     }
 
-    private func reconcileMissingWindow(
-        _ window: ManagedWindow,
-        context: MissingWindowContext
+    /// Classify before mutating: every member of a hidden app must remember
+    /// the same original strip, independent of enumeration order.
+    private func reconcileMissingWindows(
+        _ missing: [ManagedWindow], context: (ManagedWindow) -> MissingWindowContext
     ) -> MissingWindowResult {
-        let wasActive = activeWindow().map { $0 === window } == true
-        let identity = ObjectIdentifier(window)
-        switch missingWindowDisposition(window, context: context) {
-        case .preserveCGVisible, .preserveLaunchSettling:
-            return MissingWindowResult(changed: false, removedActive: false, canSaveLogicalSpace: true)
-        case .preservePendingFullscreen:
-            debugLog("preserving pending fullscreen transition app='\(window.appName)' bundle='\(window.bundleID ?? "nil")' title='\(window.title)'")
-            return MissingWindowResult(changed: false, removedActive: false, canSaveLogicalSpace: true)
-        case .preserveFullscreenGuard:
-            windowManagement.clearPendingFullscreenOSTransition(for: identity)
-            debugLog("preserving window during fullscreen transition app='\(window.appName)' bundle='\(window.bundleID ?? "nil")' title='\(window.title)'")
-            return MissingWindowResult(changed: false, removedActive: false, canSaveLogicalSpace: true)
-        case .moveToFullscreenState:
-            windowManagement.clearPendingFullscreenOSTransition(for: identity)
-            fullscreenTransitionGuardUntil = max(
-                fullscreenTransitionGuardUntil,
-                CFAbsoluteTimeGetCurrent() + fullscreenTransitionGrace
-            )
-            rememberFullscreenOSWindowState(window)
-            removeWindow(window, preferRightFocus: true)
-            return MissingWindowResult(changed: true, removedActive: wasActive, canSaveLogicalSpace: true)
-        case .bufferUnknownSpace:
-            _ = bufferWindowInUnknownSpaceIfNeeded(window)
-            return MissingWindowResult(changed: true, removedActive: wasActive, canSaveLogicalSpace: false)
-        case .remove(let rememberMinimized):
-            windowManagement.clearPendingFullscreenOSTransition(for: identity)
-            if rememberMinimized { rememberMinimizedWindowState(window) }
-            debugLog(
-                "removing missing window reason=\(context.reason) fullScan=\(context.isFullScan) app='\(window.appName)' bundle='\(window.bundleID ?? "nil")' pid=\(window.pid) title='\(window.title)' id=\(window.windowID.map(String.init) ?? "nil")"
-            )
-            removeWindow(window, preferRightFocus: rememberMinimized)
-            return MissingWindowResult(changed: true, removedActive: wasActive, canSaveLogicalSpace: true)
+        let active = activeWindow()
+        var removals: [ManagedWindow] = []
+        var temporary = Set<ObjectIdentifier>()
+        var fullscreen: [ManagedWindow] = []
+        var buffered: [ManagedWindow] = []
+        for window in missing {
+            let facts = context(window)
+            let identity = ObjectIdentifier(window)
+            switch missingWindowDisposition(window, context: facts) {
+            case .preserveCGVisible, .preserveLaunchSettling, .preservePendingFullscreen:
+                continue
+            case .preserveFullscreenGuard:
+                windowManagement.clearPendingFullscreenOSTransition(for: identity)
+            case .moveToFullscreenState:
+                windowManagement.clearPendingFullscreenOSTransition(for: identity)
+                fullscreenTransitionGuardUntil = max(fullscreenTransitionGuardUntil,
+                    CFAbsoluteTimeGetCurrent() + fullscreenTransitionGrace)
+                rememberFullscreenOSWindowState(window)
+                fullscreen.append(window)
+            case .bufferUnknownSpace:
+                buffered.append(window)
+            case .remove(let rememberMinimized):
+                window.pendingTemporaryRemoval = false
+                if rememberMinimized {
+                    rememberMinimizedWindowState(window)
+                    temporary.insert(identity)
+                }
+                removals.append(window)
+                debugLog("removing missing window reason=\(facts.reason) fullScan=\(facts.isFullScan) pid=\(window.pid) title='\(window.title)'")
+            }
         }
+
+        removeStripWindows(removals, temporary: temporary)
+        for window in removals where !temporary.contains(ObjectIdentifier(window)) {
+            windowManagement.forgetRemovedRow(window.element)
+        }
+        for window in fullscreen { detachWindow(window, preferRightFocus: true) }
+        for window in buffered { _ = bufferWindowInUnknownSpaceIfNeeded(window) }
+        if !fullscreen.isEmpty { reconcileWorkspaceCapacity() }
+        let removed = removals + fullscreen + buffered
+        let recovered = removals.contains { $0 === active && usesIntelligentPlacement(for: $0) }
+        return MissingWindowResult(changed: !removed.isEmpty, removedActive: removed.contains { $0 === active },
+                                   recoveredFocus: recovered, canSaveLogicalSpace: buffered.isEmpty)
     }
 
     func discoveredWindows(
@@ -941,6 +1003,24 @@ extension Miri {
             debugLog("accepted windows from malformed mixed ax-windows response app='\(app.localizedName ?? "pid \(pid)")' bundle='\(app.bundleIdentifier ?? "nil")' pid=\(pid) reported=\(windowSnapshots.count) accepted=\(windows.count)")
         }
         return windows.sorted(by: observationSortOrder)
+    }
+
+    /// Use the same admission checks as enumeration. A focus read has no
+    /// Space membership evidence, so leave transfers and rebuilds to scans.
+    func focusedAppearance(from snapshot: AXWindowReadSnapshot, app: NSRunningApplication) -> ManagedWindow? {
+        guard !app.isHidden, !app.isTerminated, !axReconciliationShouldDefer,
+              !windowManagement.observation.transientWindowActive,
+              !windowManagement.pendingLogicalSpaceSwitch,
+              !persistenceController.needsLayoutRestore || persistenceController.layoutSnapshot == nil,
+              persistenceController.logicalSpaceRestoreSnapshotIfNeeded() == nil,
+              !windowManagement.spaceBufferedWindows.values.contains(where: { $0.window.pid == snapshot.handle.pid }),
+              !windowManagement.fullscreenOSWindowStates.values.contains(where: { $0.pid == snapshot.handle.pid }),
+              isManageableWindow(snapshot),
+              let observation = discoveredWindow(from: snapshot, app: app, source: "focused-appearance"),
+              let found = canonicalWindows(from: [observation]).first,
+              behavior(for: found) == .tile, usesIntelligentPlacement(for: found)
+        else { return nil }
+        return found
     }
 
     func discoveredWindow(

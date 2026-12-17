@@ -112,6 +112,7 @@ final class WindowManagement {
     private let model = WorkspaceModel()
     private let fullscreenMode: () -> LayoutFullscreenMode
     let observation: WindowObservationController
+    let temporaryPlacements = TemporaryStripPlacements()
 
     private struct ManualTiledPlacement {
         let contextID: Int
@@ -132,6 +133,7 @@ final class WindowManagement {
     private var fullscreenLayoutWindows: [ManagedWindow] = []
     private struct RemovedRowPlacement {
         let element: AXUIElement
+        let pid: pid_t
         let contextID: Int
         weak var workspace: Workspace?
         weak var column: Column?
@@ -200,7 +202,11 @@ final class WindowManagement {
     private func rememberRowPlacement(_ window: ManagedWindow, context: LogicalSpaceContext, workspace: Workspace, column: Column) {
         guard let row = column.windows.firstIndex(where: { $0 === window }) else { return }
         removedRowPlacements.removeAll { CFEqual($0.element, window.element) }
-        removedRowPlacements.append(RemovedRowPlacement(element: window.element, contextID: context.id, workspace: workspace, column: column, row: row, share: column.heightRatios[row]))
+        removedRowPlacements.append(RemovedRowPlacement(element: window.element, pid: window.pid, contextID: context.id, workspace: workspace, column: column, row: row, share: column.heightRatios[row]))
+    }
+
+    func forgetRemovedRow(_ element: AXUIElement) {
+        removedRowPlacements.removeAll { CFEqual($0.element, element) }
     }
 
     @discardableResult
@@ -250,7 +256,7 @@ final class WindowManagement {
     var fullscreenSpaceChangeGuardWorkspace: Int? { model.activeContext.fullscreenSpaceChangeGuardWorkspace }
 
     var hasKnownWindowState: Bool {
-        !model.spaceBufferedWindows.isEmpty || model.logicalSpaceContexts.contains { context in
+        !temporaryPlacements.isEmpty || !model.spaceBufferedWindows.isEmpty || model.logicalSpaceContexts.contains { context in
             context.workspaces.contains { !$0.columns.isEmpty }
                 || !context.floatingWindows.isEmpty
                 || !context.fullscreenOSWindowStates.isEmpty
@@ -555,11 +561,12 @@ final class WindowManagement {
         _ window: ManagedWindow,
         in workspace: Workspace,
         at requestedIndex: Int,
-        focus: Bool
+        focus: Bool,
+        columnID: UUID = UUID()
     ) -> Int {
         removeCanonicalDuplicate(of: window)
         let index = min(max(requestedIndex, 0), workspace.columns.count)
-        workspace.columns.insert(Column(windows: [window]), at: index)
+        workspace.columns.insert(Column(windows: [window], id: columnID), at: index)
         if focus {
             workspace.activeColumn = index
         } else if workspace.columns.count > 1, workspace.activeColumn >= index {
@@ -1047,13 +1054,16 @@ final class WindowManagement {
     @discardableResult
     func removeGlobally(pid: pid_t) -> GlobalWindowCleanupResult {
         manualWindowOverrides.removeAll { $0.window.pid == pid }
+        removedRowPlacements.removeAll { $0.pid == pid }
+        temporaryPlacements.forget(pid: pid)
         var removed: [ManagedWindow] = []
         var seen = Set<ObjectIdentifier>()
         var changed = false
         for context in model.logicalSpaceContexts {
             for workspace in context.workspaces {
                 let matches = workspace.windows.filter { $0.pid == pid }
-                changed = changed || !matches.isEmpty
+                guard !matches.isEmpty else { continue }
+                changed = true
                 for window in matches where seen.insert(ObjectIdentifier(window)).inserted { removed.append(window) }
                 for column in workspace.columns { matches.forEach { column.remove($0) } }
                 workspace.columns.removeAll { $0.windows.isEmpty }

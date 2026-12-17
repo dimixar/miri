@@ -74,6 +74,10 @@ extension Miri {
             }
             if self.isManageableWindow(snapshot) {
                 self.windowManagement.observation.noteWindowStateChange(pid: pid)
+                if !self.axReconciliationShouldDefer, !self.isKnownWindow(element),
+                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                    self.requestFocusedWindowAdoption(pid: pid, allowCachedFallback: false, reason: reason)
+                }
                 self.scheduleAXCreationReconciliation(pid: pid, adoptFocused: true, reason: reason)
                 return
             }
@@ -167,6 +171,7 @@ extension Miri {
             return
         }
         let requestGeneration = focusStateGeneration
+        let stateGeneration = windowManagement.observation.stateGeneration(for: pid)
         axOperations.readFocusedWindow(
             pid: pid,
             coalescingKey: "focus-adoption"
@@ -174,7 +179,8 @@ extension Miri {
             guard let self,
                   adoptionGeneration == self.focusedWindowAdoptionGeneration,
                   requestGeneration == self.focusStateGeneration,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                  let frontmost = NSWorkspace.shared.frontmostApplication,
+                  frontmost.processIdentifier == pid
             else {
                 completion(false)
                 return
@@ -205,6 +211,11 @@ extension Miri {
                 completion(false)
                 return
             }
+            // An intervening lifecycle notification invalidates discovery from
+            // this read, not ordinary focus on an already managed window.
+            let canDiscover = frontmost.activationPolicy == .regular && self.appPhase == .running
+                && self.sessionController.isLayoutTrackingAllowed && pid != ProcessInfo.processInfo.processIdentifier
+                && stateGeneration == self.windowManagement.observation.stateGeneration(for: pid)
             let adopted = self.adoptFocusedElement(
                 focusedElement,
                 pid: pid,
@@ -212,7 +223,9 @@ extension Miri {
                 animateIfSameWorkspace: animateIfSameWorkspace,
                 forceLayoutIfAlreadyFocused: forceLayoutIfAlreadyFocused,
                 reason: reason,
-                snapshot: result.disposition == .completed ? result.value : nil
+                snapshot: result.disposition == .completed ? result.value : nil,
+                freshFocus: result.disposition == .completed && result.value != nil,
+                discoveryApp: canDiscover ? frontmost : nil
             )
             completion(adopted)
         }
@@ -234,8 +247,16 @@ extension Miri {
         animateIfSameWorkspace: Bool = false,
         forceLayoutIfAlreadyFocused: Bool = false,
         reason: String = "focus-adoption",
-        snapshot: AXWindowReadSnapshot? = nil
+        snapshot: AXWindowReadSnapshot? = nil,
+        freshFocus: Bool = true,
+        discoveryApp: NSRunningApplication? = nil
     ) -> Bool {
+        // During a quit macOS can report a replacement between successive
+        // destroy notifications. Resolve the original strip first.
+        if let current = activeWindow(), windowManagement.observation.destructionPending(current.element, pid: current.pid) {
+            return false
+        }
+        guard snapshot?.minimized != true else { return false }
         lastKnownFocusedElements[pid] = focusedElement
         if mouseInteractionController.isActive {
             deferAXReconciliation(pid: pid, adoptFocused: true, reason: "mouse-focus-deferred")
@@ -262,8 +283,23 @@ extension Miri {
         // Use the title from the same read that identified focus, before a
         // formerly tiled window can receive workspace fullscreen sizing.
         var classificationChanged = false
-        if let snapshot, snapshot.minimized != true, snapshot.fullscreenOS != true,
-           let known = allWindows().first(where: { sameWindow($0.element, focusedElement) }) {
+        var appeared = false
+        let known = allWindows().first { sameWindow($0.element, focusedElement) }
+        if known == nil || known?.pendingTemporaryRemoval == true {
+            // Focus often beats AXWindows by an entire settle interval. The
+            // focused read already carries a complete window snapshot. Admit
+            // only that one window; it says nothing about missing siblings.
+            guard freshFocus, let snapshot, let discoveryApp,
+                  discoveryApp.processIdentifier == pid, snapshot.handle.pid == pid,
+                  sameWindow(snapshot.handle.element, focusedElement),
+                  let found = focusedAppearance(from: snapshot, app: discoveryApp) else { return false }
+            appeared = upsertDiscoveredWindow(found)
+            classificationChanged = appeared
+            if appeared {
+                windowManagement.observation.noteWindowStateChange(pid: pid)
+                windowManagement.saveActiveContext(signature: currentLogicalSpaceSignature())
+            }
+        } else if let snapshot, snapshot.fullscreenOS != true, let known {
             classificationChanged = upsertDiscoveredWindow(ManagedWindow(
                 element: focusedElement, pid: pid, windowID: snapshot.handle.windowID,
                 bundleID: known.bundleID, appName: known.appName, title: snapshot.title
@@ -278,7 +314,9 @@ extension Miri {
         }
 
         if let loc = location(of: focusedElement) {
-            if let active = activeWindow(),
+            let workspace = windowManagement.workspaces[loc.workspace]
+            let confirmedAppearance = freshFocus && (appeared || workspace.stripMemory.awaitingFocus(of: workspace.columns[loc.column].id))
+            if !confirmedAppearance, let active = activeWindow(),
                !sameWindow(active.element, focusedElement)
             {
                 let now = CFAbsoluteTimeGetCurrent()
@@ -308,17 +346,30 @@ extension Miri {
                     return false
                 }
             }
-            let previousState = captureLayoutState()
-            let previousWorkspace = windowManagement.activeWorkspace
-            let workspace = windowManagement.workspaces[loc.workspace]
+            let shouldAnimate = applyLayout && animateIfSameWorkspace && !confirmedAppearance
+                && windowManagement.activeWorkspace == loc.workspace
+            let previousState = shouldAnimate ? captureLayoutState() : nil
             let row = workspace.columns[loc.column].windows.firstIndex { sameWindow($0.element, focusedElement) } ?? 0
             let changedFocus = windowManagement.activeWorkspace != loc.workspace || workspace.activeColumn != loc.column || workspace.columns[loc.column].activeRow != row
             let viewport = currentViewport()
-            let scrollOffset = horizontalCameraOffset(for: workspace, viewport: viewport)
+            let scrollOffset: CGFloat
+            if changedFocus, workspace.stripMemory.hasPendingInsertion {
+                // A concurrent activation may fall back to a cached sibling or
+                // the sole known window. Neither can confirm this insertion.
+                guard freshFocus else { return false }
+                let before = placementSnapshot(in: workspace, viewport: viewport)
+                scrollOffset = workspace.stripMemory.adopt(workspace.columns[loc.column].id, in: workspace,
+                    strip: before, alignment: focusAlignment) { original, pin in
+                    placementOffset(in: workspace, viewport: viewport, before: original, pin: pin, focus: loc.column)
+                } ?? before.offset
+            } else {
+                scrollOffset = horizontalCameraOffset(for: workspace, viewport: viewport)
+            }
             let previousFullscreen = windowManagement.fullscreenState(in: workspace)
             setActiveWorkspace(loc.workspace)
             windowManagement.setActiveColumn(loc.column, in: workspace)
             workspace.columns[loc.column].activeRow = row
+            workspace.stripMemory.noteFocus(in: workspace)
             let resumedFullscreen = windowManagement.resumeWorkspaceFullscreen(in: workspace)
             let fullscreenChanged = resumedFullscreen || previousFullscreen != windowManagement.fullscreenState(in: workspace)
             if changedFocus || fullscreenChanged {
@@ -332,15 +383,13 @@ extension Miri {
                 revealActiveColumnIfNeeded(in: workspace, viewport: viewport)
             }
             if applyLayout, shouldProject {
-                let shouldAnimate = animateIfSameWorkspace
-                    && previousWorkspace == loc.workspace
                 debugLog(
                     "focus adopted reason=\(reason) animated=\(shouldAnimate) workspace=\(loc.workspace + 1) column=\(loc.column + 1)"
                 )
                 projectLayout(
                     focusActiveWindow: false,
                     animated: shouldAnimate,
-                    from: shouldAnimate ? previousState : nil
+                    from: previousState
                 )
             }
             return true
@@ -350,6 +399,19 @@ extension Miri {
             projectLayout(focusActiveWindow: false)
         }
         return false
+    }
+
+    func flushDestroyedWindows(pid: pid_t) {
+        let batch = windowManagement.observation.takeDestroyedWindows(pid: pid)
+        let live = tiledWindows().filter { window in
+            window.pid == pid && batch.contains { sameWindow($0, window.element) }
+        }
+        guard !live.isEmpty else { return }
+        let focused = activeWindow()
+        removeStripWindows(live, preferRightFocus: true)
+        for window in live { windowManagement.forgetRemovedRow(window.element) }
+        projectLayout(focusActiveWindow: live.contains { $0 === focused }, layoutLockDelay: 0.02)
+        saveActiveLogicalSpaceContext()
     }
 
     func startObservingApp(pid: pid_t) {
@@ -379,7 +441,16 @@ extension Miri {
         if isLifecycleChange {
             windowManagement.observation.noteWindowStateChange(pid: notificationPID)
         }
+        if name == kAXWindowMiniaturizedNotification, axReconciliationShouldDefer || windowManagement.observation.transientWindowActive {
+            tiledWindow(for: element)?.pendingTemporaryRemoval = true
+        } else if name == kAXApplicationHiddenNotification {
+            for window in tiledWindows() where window.pid == notificationPID {
+                window.pendingTemporaryRemoval = true
+            }
+        }
         if name == kAXUIElementDestroyedNotification {
+            temporaryPlacements.forget(element)
+            windowManagement.forgetRemovedRow(element)
             windowManagement.forgetManualBehavior(for: element)
             windowManagement.forgetWindowFullscreen(for: element)
         }
@@ -406,9 +477,9 @@ extension Miri {
             AXUIElementGetPid(element, &pid)
             let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let isFrontmost = frontmostPID == pid
-            if !isKnownWindow(element) {
-                // The asynchronous app scan performs manageability and rule
-                // checks without blocking this main-run-loop AX callback.
+            let unknown = !isKnownWindow(element)
+            if unknown {
+                // Keep an enumeration fallback for incomplete focused reads.
                 scheduleAXCreationReconciliation(
                     pid: pid,
                     adoptFocused: isFrontmost,
@@ -423,7 +494,7 @@ extension Miri {
                 return
             }
             guard !axReconciliationShouldDefer,
-                  CFAbsoluteTimeGetCurrent() >= suppressFocusedWindowNotificationsUntil
+                  unknown || CFAbsoluteTimeGetCurrent() >= suppressFocusedWindowNotificationsUntil
             else {
                 deferAXReconciliation(pid: pid, adoptFocused: true, reason: name)
                 return
@@ -442,6 +513,11 @@ extension Miri {
                     return
                 }
                 deferAXReconciliation(pid: pid, adoptFocused: true, needsFullRescan: true, reason: name)
+                return
+            }
+            if let window = tiledWindow(for: element), usesIntelligentPlacement(for: window),
+               tiledWindows().contains(where: { $0.pid == window.pid && $0 !== window }) {
+                windowManagement.observation.queueDestruction(element, pid: window.pid)
                 return
             }
             if removeDestroyedWindowImmediately(element) {

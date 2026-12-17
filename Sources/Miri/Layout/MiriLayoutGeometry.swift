@@ -80,7 +80,9 @@ extension Miri {
 
         for column in workspace.columns {
             origins.append(virtualX)
-            let width = viewport.width * (column.widthRatio ?? column.windows.first.map { widthRatio(for: $0) } ?? 1)
+            // We already have the owning column. Avoid searching every Space
+            // again for every tile on each placement and focus snapshot.
+            let width = viewport.width * (column.widthRatio ?? column.windows.first.map { standaloneWidthRatio(for: $0) } ?? 1)
             widths.append(width)
             virtualX += width
         }

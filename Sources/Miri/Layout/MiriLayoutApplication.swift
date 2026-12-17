@@ -22,6 +22,7 @@ extension Miri {
             refreshManualFloatingOutlines()
         }
         enforceFullscreenSpaceGuardWorkspace()
+        if let workspace = activeWorkspaceObject() { workspace.stripMemory.noteFocus(in: workspace) }
         let viewport = currentViewport()
         if windowManagement.enforceRowHeights(height: viewport.height, gap: points(forPhysicalPixels: innerGap, in: viewport)) {
             cancelWorkspaceBoundaryHold()

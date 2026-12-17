@@ -15,7 +15,7 @@ extension Miri {
             windowManagement.clearPendingFullscreenOSTransition(for: ObjectIdentifier(location.window))
             fullscreenTransitionGuardUntil = max(fullscreenTransitionGuardUntil, CFAbsoluteTimeGetCurrent() + fullscreenTransitionGrace)
             rememberFullscreenOSWindowState(location.window)
-            removeWindow(location.window, preferRightFocus: true)
+            detachForTransfer(location.window, preferRightFocus: true)
             projectLayout(focusActiveWindow: location.workspace.columns.isEmpty ? false : true, layoutLockDelay: 0.02)
             schedulePersistentLayoutSnapshotWrite()
             return true
@@ -140,12 +140,14 @@ extension Miri {
     }
 
     func removeDestroyedWindowImmediately(_ element: AXUIElement) -> Bool {
+        temporaryPlacements.forget(element)
         windowManagement.forgetManualBehavior(for: element)
         windowManagement.forgetWindowFullscreen(for: element)
         if let location = tiledWindowLocation(for: element) {
             let wasActiveWorkspace = windowManagement.activeWorkspace == location.workspaceIndex
             let wasActiveWindow = wasActiveWorkspace && location.workspace.activeWindow === location.window
             removeWindow(location.window, preferRightFocus: true)
+            windowManagement.forgetRemovedRow(element)
             if wasActiveWindow {
                 projectLayout(focusActiveWindow: true, layoutLockDelay: 0.02)
             } else {

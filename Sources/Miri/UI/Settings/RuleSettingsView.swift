@@ -239,6 +239,7 @@ private struct RuleEditorSheet: View {
                 editorRow("Open Position") {
                     Picker("", selection: $openPosition) {
                         Text("Default").tag(Optional<NewWindowPosition>.none)
+                        Text("Intelligent").tag(Optional(NewWindowPosition.intelligent))
                         Text("Before active window").tag(Optional(NewWindowPosition.beforeActive))
                         Text("After active window").tag(Optional(NewWindowPosition.afterActive))
                         Text("At the end").tag(Optional(NewWindowPosition.end))
@@ -302,6 +303,7 @@ private struct RuleEditorSheet: View {
 private extension NewWindowPosition {
     var settingsTitle: String {
         switch self {
+        case .intelligent: return "Intelligent"
         case .beforeActive: return "Before active"
         case .afterActive: return "After active"
         case .end: return "At end"

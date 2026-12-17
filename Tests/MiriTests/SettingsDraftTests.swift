@@ -2,6 +2,28 @@ import XCTest
 @testable import miri
 
 final class SettingsDraftTests: XCTestCase {
+    func testIntelligentWindowPositionDefaultsAndRoundTripsWithRuleOverrides() throws {
+        var config = MiriConfig.fallback
+        config.newWindowPosition = nil
+        XCTAssertEqual(config.resolved().newWindowPosition, .intelligent)
+        XCTAssertEqual(SettingsDraft(config: config).newWindowPosition, .intelligent)
+
+        for position: NewWindowPosition in [.intelligent, .beforeActive, .afterActive, .end] {
+            config.newWindowPosition = position
+            config.rules = [WindowRule(appName: "Example", openPosition: position)]
+            let draft = SettingsDraft(config: config)
+            XCTAssertEqual(draft.newWindowPosition, position)
+            let encoded = try JSONEncoder().encode(draft.applying(to: config))
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertEqual(object["new_window_position"] as? String, position.rawValue)
+            let rules = try XCTUnwrap(object["rules"] as? [[String: Any]])
+            XCTAssertEqual(rules.first?["open_position"] as? String, position.rawValue)
+            let decoded = try JSONDecoder().decode(MiriConfig.self, from: encoded)
+            XCTAssertEqual(decoded.resolved().newWindowPosition, position)
+            XCTAssertEqual(decoded.rules.first?.openPosition, position)
+        }
+    }
+
     func testFullscreenSettingsDefaultAndConfigurationRoundTrip() throws {
         var legacy = MiriConfig.fallback
         legacy.layoutFullscreenMode = nil

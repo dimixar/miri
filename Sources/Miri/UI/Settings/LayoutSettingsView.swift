@@ -81,6 +81,7 @@ struct LayoutSettingsView: View {
                         title: "New windows",
                         detail: "Where a newly managed column enters the layout.",
                         options: [
+                            ("Intelligent", NewWindowPosition.intelligent),
                             ("Before active window", NewWindowPosition.beforeActive),
                             ("After active window", NewWindowPosition.afterActive),
                             ("At the end", NewWindowPosition.end),

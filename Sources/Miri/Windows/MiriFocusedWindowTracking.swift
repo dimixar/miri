@@ -23,6 +23,7 @@ extension Miri {
             pid: pid,
             animateIfSameWorkspace: true,
             forceLayoutIfAlreadyFocused: reason == "command-window-switch",
+            allowCachedFallback: reason != "window-return",
             reason: "focused-window-probe:\(reason)"
         )
     }

@@ -107,6 +107,14 @@ extension Miri {
             handleCoordinatorWorkspace(workspace)
         case .windows(.accessibilityNotification(let name, let element)):
             handleAXNotificationImplementation(name, element: element)
+        case .windows(.destructionBatchDue(let pid)):
+            guard appPhase == .running, sessionController.isLayoutTrackingAllowed,
+                  !axReconciliationShouldDefer, !windowManagement.observation.transientWindowActive else {
+                _ = windowManagement.observation.takeDestroyedWindows(pid: pid)
+                deferAXReconciliation(pid: pid, adoptFocused: true, needsFullRescan: true, reason: "destroy-batch")
+                return
+            }
+            flushDestroyedWindows(pid: pid)
         case .windows(.notificationCenterChanged):
             notificationAttentionController.scheduleScan()
         case .windows(.notificationAttentionChanged):
@@ -636,6 +644,7 @@ private extension WindowEvent {
     var logName: String {
         switch self {
         case .accessibilityNotification: return "windows.ax-notification"
+        case .destructionBatchDue: return "windows.destruction-batch-due"
         case .notificationCenterChanged: return "windows.notification-center-changed"
         case .notificationAttentionChanged: return "windows.notification-attention-changed"
         case .reconciliationRequested: return "windows.reconciliation-requested"

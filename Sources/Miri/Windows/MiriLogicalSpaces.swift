@@ -134,7 +134,7 @@ extension Miri {
         debugLog(
             "buffering window in unknown macOS space app='\(window.appName)' bundle='\(window.bundleID ?? "nil")' title='\(window.title)' id=\(windowID) sourceContext=\(windowManagement.activeLogicalSpaceContextID)"
         )
-        removeWindow(window, preferRightFocus: true)
+        detachForTransfer(window, preferRightFocus: true)
         return true
     }
 
