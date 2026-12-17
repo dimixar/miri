@@ -427,7 +427,7 @@ extension Miri {
               sessionController.resumeGeneration == generation,
               sessionController.isLayoutTrackingAllowed
         else { return }
-        rescanWindows(adoptFocused: true) { [weak self] completed in
+        rescanWindows(adoptFocused: true, source: .sessionRecovery) { [weak self] completed in
             guard let self,
                   self.appPhase == .sessionRecovering,
                   self.sessionController.resumeGeneration == generation,

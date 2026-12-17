@@ -161,6 +161,7 @@ extension Miri {
         animateIfSameWorkspace: Bool = false,
         forceLayoutIfAlreadyFocused: Bool = false,
         allowCachedFallback: Bool = true,
+        restoreFocusProbe: Bool = false,
         reason: String = "focus-adoption",
         completion: @escaping (Bool) -> Void = { _ in }
     ) {
@@ -174,10 +175,24 @@ extension Miri {
         let stateGeneration = windowManagement.observation.stateGeneration(for: pid)
         axOperations.readFocusedWindow(
             pid: pid,
-            coalescingKey: "focus-adoption"
+            // An ordinary queued read must not cancel the one opportunity to
+            // test responsiveness after macOS finishes restoring a window.
+            coalescingKey: restoreFocusProbe ? "restore-focus" : "focus-adoption",
+            restoreFocusProbe: restoreFocusProbe
         ) { [weak self] result in
-            guard let self,
-                  adoptionGeneration == self.focusedWindowAdoptionGeneration,
+            guard let self else { completion(false); return }
+            if restoreFocusProbe, self.debugLogging {
+                self.debugLog("restore focus probe pid=\(pid) reason=\(reason) disposition=\(result.disposition)")
+            }
+            if restoreFocusProbe, let delay = result.retryAfter, result.disposition == .failed {
+                // The app really is still busy. Respect the shared backoff;
+                // this follow-up is ordinary discovery, not another exception.
+                self.windowManagement.observation.scheduleReconciliation(
+                    .application(pid: pid, adoptFocused: true, source: .delayedProbe, reason: "restore-after-backoff"),
+                    delay: delay
+                )
+            }
+            guard adoptionGeneration == self.focusedWindowAdoptionGeneration,
                   requestGeneration == self.focusStateGeneration,
                   let frontmost = NSWorkspace.shared.frontmostApplication,
                   frontmost.processIdentifier == pid
@@ -185,9 +200,15 @@ extension Miri {
                 completion(false)
                 return
             }
+            if restoreFocusProbe && self.axReconciliationShouldDefer {
+                self.deferAXReconciliation(pid: pid, adoptFocused: true, reason: reason)
+                completion(false)
+                return
+            }
             let focusedElement: AXUIElement?
-            let canUseCachedFallback = allowCachedFallback
+            let canUseCachedFallback = allowCachedFallback && !restoreFocusProbe
                 && self.windowManagement.activeFullscreenState == .off
+                && !self.temporaryPlacements.hasReturn(forPID: pid, contextID: self.windowManagement.activeLogicalSpaceContextID)
             if result.disposition == .completed,
                let current = result.value?.handle.element
             {
@@ -552,6 +573,12 @@ extension Miri {
                     delay: 0.08
                 )
                 return
+            }
+            if name == kAXWindowDeminiaturizedNotification || name == kAXApplicationShownNotification,
+               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                // Read-only, even during a layout lock. Adoption still waits for
+                // admission and an authoritative frontmost focused identity.
+                requestFocusedWindowAdoption(pid: pid, restoreFocusProbe: true, reason: name)
             }
             guard !axReconciliationShouldDefer else {
                 deferAXReconciliation(pid: pid, adoptFocused: true, reason: name)

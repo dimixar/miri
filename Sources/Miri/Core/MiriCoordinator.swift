@@ -402,7 +402,7 @@ extension Miri {
         )
         switch intent.scope {
         case .allWindows:
-            rescanWindows(adoptFocused: intent.adoptFocused)
+            rescanWindows(adoptFocused: intent.adoptFocused, source: intent.source)
         case .applications(let pids):
             let orderedPIDs = pids.sorted()
             for (index, pid) in orderedPIDs.enumerated() {

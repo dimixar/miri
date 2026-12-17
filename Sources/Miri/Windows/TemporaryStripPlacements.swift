@@ -155,6 +155,12 @@ final class TemporaryStripPlacements {
         return min(placement.columnIndex, workspace.columns.count)
     }
 
+    /// A cached sibling (even the only managed window) cannot establish
+    /// focus while another window of this app may be returning.
+    func hasReturn(forPID pid: pid_t, contextID: Int) -> Bool {
+        placements.contains { $0.pid == pid && $0.contextID == contextID }
+    }
+
     func contains(_ element: AXUIElement) -> Bool {
         placements.contains { CFEqual($0.element, element) }
     }

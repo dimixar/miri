@@ -151,8 +151,11 @@ extension Miri {
         return true
     }
 
-    func restorePersistentFocusedWindow() -> Bool {
-        guard let focusedWindow = persistenceController.layoutSnapshot?.focusedWindow,
+    /// The persisted identity belongs to startup, not to the last click.
+    /// A failed live AX read must never reactivate that saved application.
+    func restorePersistentFocusedWindow(for source: ReconciliationIntent.Source) -> Bool {
+        guard source == .startup,
+              let focusedWindow = persistenceController.layoutSnapshot?.focusedWindow,
               let location = tiledWindowLocation(matching: focusedWindow)
         else {
             return false

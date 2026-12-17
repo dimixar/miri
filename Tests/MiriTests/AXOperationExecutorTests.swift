@@ -147,6 +147,51 @@ final class AXOperationExecutorTests: XCTestCase {
     }
 
     @MainActor
+    func testFrontmostRestoreCanProbeBehindAnInFlightTimeout() {
+        let executor = AXOperationExecutor()
+        let started = DispatchSemaphore(value: 0)
+        let finish = DispatchSemaphore(value: 0)
+        let done = expectation(description: "all reads completed")
+        done.expectedFulfillmentCount = 4
+        let pid: pid_t = 4242
+        executor.submit(pid: pid, key: "before-restore", generation: 1, priority: .interactive, operation: {
+            started.signal()
+            _ = finish.wait(timeout: .now() + 2)
+            return (Optional<Bool>.none, AXError.cannotComplete)
+        }, completion: AXCallback { result in
+            XCTAssertEqual(result.retryAfter, 1)
+            done.fulfill()
+        })
+        XCTAssertEqual(started.wait(timeout: .now() + 1), .success)
+        // macOS announces the return while the earlier read is still blocked.
+        for (index, key) in ["ordinary-focus", "restore-focus", "following-layout"].enumerated() {
+            executor.submit(pid: pid, key: key, generation: UInt64(index + 2), priority: .interactive,
+                            restoreFocusProbe: key == "restore-focus", operation: { (true, AXError.success) },
+                            completion: AXCallback { result in
+                XCTAssertEqual(result.disposition, index == 0 ? .circuitOpen : .completed)
+                done.fulfill()
+            })
+        }
+        finish.signal()
+        wait(for: [done], timeout: 1)
+        XCTAssertFalse(executor.isCircuitOpen(pid: pid))
+    }
+
+    func testRestoreProbeIsSingleUseAndRepeatedTimeoutsKeepBackingOff() {
+        let lane = AXProcessLane(pid: 4243)
+        XCTAssertEqual(lane.record(error: .cannotComplete, now: 10), 1)
+        XCTAssertNil(lane.circuitDelay(now: 10.1, restoreFocusProbe: true))
+        XCTAssertNotNil(lane.circuitDelay(now: 10.2, restoreFocusProbe: true))
+        XCTAssertEqual(lane.record(error: .cannotComplete, now: 10.3), 2)
+        XCTAssertNotNil(lane.circuitDelay(now: 11.5, restoreFocusProbe: true))
+        XCTAssertNotNil(lane.circuitDelay(now: 11.5))
+        XCTAssertNil(lane.circuitDelay(now: 12.4))
+        XCTAssertNil(lane.record(error: .success, now: 12.5))
+        XCTAssertEqual(lane.record(error: .cannotComplete, now: 14), 1)
+        XCTAssertNil(lane.circuitDelay(now: 14.1, restoreFocusProbe: true))
+    }
+
+    @MainActor
     func testOperationBudgetExhaustionIsReported() {
         let executor = AXOperationExecutor()
         let completed = expectation(description: "budgeted operation completed")

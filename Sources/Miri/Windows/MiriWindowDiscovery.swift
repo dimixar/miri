@@ -567,6 +567,7 @@ extension Miri {
 
     func rescanWindows(
         adoptFocused: Bool,
+        source: ReconciliationIntent.Source,
         completion: @escaping (Bool) -> Void = { _ in }
     ) {
         guard sessionController.isLayoutTrackingAllowed else {
@@ -623,7 +624,7 @@ extension Miri {
         guard !apps.isEmpty else {
             completeRescanWindows(
                 WindowDiscoverySnapshot(observations: [], unavailablePIDs: []),
-                adoptFocused: adoptFocused,
+                adoptFocused: adoptFocused, source: source,
                 completion: finish
             )
             return
@@ -646,7 +647,7 @@ extension Miri {
                     unavailablePIDs: accumulator.unavailablePIDs,
                     stalePIDs: accumulator.stalePIDs
                 ),
-                adoptFocused: adoptFocused,
+                adoptFocused: adoptFocused, source: source,
                 completion: accumulator.completion
             )
         }
@@ -700,7 +701,7 @@ extension Miri {
                         unavailablePIDs: accumulator.unavailablePIDs,
                         stalePIDs: accumulator.stalePIDs
                     ),
-                    adoptFocused: adoptFocused,
+                    adoptFocused: adoptFocused, source: source,
                     completion: accumulator.completion
                 )
             }
@@ -710,6 +711,7 @@ extension Miri {
     private func completeRescanWindows(
         _ discovery: WindowDiscoverySnapshot,
         adoptFocused: Bool,
+        source: ReconciliationIntent.Source,
         completion: @escaping (Bool) -> Void
     ) {
         guard sessionController.isLayoutTrackingAllowed else {
@@ -831,8 +833,10 @@ extension Miri {
                 // ahead of the focus query.
                 let focusRequestGeneration = focusStateGeneration
                 let scanGeneration = fullWindowScanGeneration
+                let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let frontmostUnavailable = frontmostPID.map(discovery.unavailablePIDs.contains) == true
                 requestFocusedWindowAdoption(
-                    pid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                    pid: frontmostPID,
                     applyLayout: false,
                     animateIfSameWorkspace: false,
                     forceLayoutIfAlreadyFocused: returning,
@@ -851,11 +855,21 @@ extension Miri {
                     }
                     let restoredPersistentFocus = !returning && !adopted
                         && self.focusStateGeneration == focusRequestGeneration
-                        && self.restorePersistentFocusedWindow()
-                    self.projectLayout(
-                        focusActiveWindow: restoredPersistentFocus,
-                        layoutLockDelay: layoutDelay
-                    )
+                        && frontmostPID == NSWorkspace.shared.frontmostApplication?.processIdentifier
+                        && self.restorePersistentFocusedWindow(for: source)
+                    // A click can start a scan before the returning window is
+                    // enumerable. Don't reapply the previous strip or lock out
+                    // the restore probe when that scan has nothing new to show.
+                    let awaitingFocus = !adopted && source != .startup && source != .sessionRecovery
+                        && (frontmostUnavailable || frontmostPID.map { self.axOperations.isCircuitOpen(pid: $0) } == true)
+                    if !awaitingFocus || changed || restoredPersistentLayout {
+                        self.projectLayout(
+                            focusActiveWindow: restoredPersistentFocus,
+                            layoutLockDelay: layoutDelay
+                        )
+                    } else {
+                        self.debugLog("full scan preserved strip reason=frontmost-unavailable source=\(source.rawValue)")
+                    }
                     if shouldSaveLogicalSpaceContext {
                         self.saveActiveLogicalSpaceContext()
                     }

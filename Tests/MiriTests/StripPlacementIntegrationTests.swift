@@ -250,6 +250,41 @@ final class StripPlacementIntegrationTests: XCTestCase {
         }
     }
 
+    func testLiveScanCannotReplayStartupFocusWhileAnotherAppIsReturning() throws {
+        let (miri, workspace) = try fixture("XRRB", active: 3, left: 2, width: 0.5, alignment: .centeredSmart)
+        let returning = workspace.windows[0], saved = workspace.windows[1], anchor = workspace.windows[3]
+        miri.windowManagement.setWidthRatio(1, for: returning)
+        workspace.scrollOffset = 1.5 * miri.currentViewport().width
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("miri-focus-\(UUID()).json")
+        let snapshot = PersistentLayoutSnapshot(version: 2, activeWorkspace: 0, activeColumns: [0],
+            focusedWindow: miri.persistentIdentity(for: saved), windows: [])
+        try JSONEncoder().encode(snapshot).write(to: url)
+        defer {
+            miri.persistenceController.stopTimers()
+            try? FileManager.default.removeItem(at: url)
+        }
+        var config = MiriConfig.fallback
+        config.persistLayout = true
+        config.restoreOnExit = false
+        config.statePath = url.path
+        miri.persistenceController.reconfigure(PersistenceConfiguration(config: config))
+        XCTAssertTrue(miri.removeMiniaturizedWindowImmediately(returning.element, pid: returning.pid, reason: "test"))
+        XCTAssertTrue(miri.temporaryPlacements.hasReturn(forPID: returning.pid, contextID: 0))
+        XCTAssertFalse(miri.temporaryPlacements.hasReturn(forPID: saved.pid, contextID: 0))
+        // No AX result yet: the returning identity isn't in the scan, so
+        // checking for a discovered return alone would not protect this case.
+        for source: ReconciliationIntent.Source in [.accessibility, .periodicTimer, .workspace, .delayedProbe, .sessionRecovery] {
+            XCTAssertFalse(miri.restorePersistentFocusedWindow(for: source))
+            XCTAssertTrue(workspace.activeWindow === anchor)
+        }
+        discoverAndFocus(returning, in: miri)
+        XCTAssertEqual(workspace.windows.map(\.appName).joined(), "RRXB")
+        XCTAssertEqual(shown(miri, workspace), "X")
+        XCTAssertFalse(miri.temporaryPlacements.hasReturn(forPID: returning.pid, contextID: 0))
+        XCTAssertTrue(miri.restorePersistentFocusedWindow(for: .startup))
+        XCTAssertTrue(workspace.activeWindow === saved)
+    }
+
     func testFocusedReadPlacesNewAndReturningTilesBeforeEnumeration() throws {
         let app = NSRunningApplication.current
         for returning in [false, true] {

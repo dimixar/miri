@@ -181,6 +181,7 @@ final class AXProcessLane: @unchecked Sendable {
     private var draining = false
     private var consecutiveTimeouts = 0
     private var circuitOpenUntil: CFAbsoluteTime = 0
+    private var usedRestoreProbe = false
 
     init(pid: pid_t) {
         self.pid = pid
@@ -222,6 +223,7 @@ final class AXProcessLane: @unchecked Sendable {
             if resetHealth {
                 consecutiveTimeouts = 0
                 circuitOpenUntil = 0
+                usedRestoreProbe = false
             }
             return jobs
         }
@@ -232,6 +234,7 @@ final class AXProcessLane: @unchecked Sendable {
         lock.withLock {
             consecutiveTimeouts = 0
             circuitOpenUntil = 0
+            usedRestoreProbe = false
         }
     }
 
@@ -251,9 +254,16 @@ final class AXProcessLane: @unchecked Sendable {
         lock.withLock { latestGenerations[key] == generation }
     }
 
-    func circuitDelay(now: CFAbsoluteTime) -> TimeInterval? {
+    func circuitDelay(now: CFAbsoluteTime, restoreFocusProbe: Bool = false) -> TimeInterval? {
         lock.withLock {
             guard circuitOpenUntil > now else { return nil }
+            // A restore notification can arrive while a pre-restore AX read is
+            // still timing out. Decide here, when the serial lane actually runs
+            // the probe. Never reset a hung PID or admit a burst of retries.
+            if restoreFocusProbe, consecutiveTimeouts == 1, !usedRestoreProbe {
+                usedRestoreProbe = true
+                return nil
+            }
             return circuitOpenUntil - now
         }
     }
@@ -269,6 +279,7 @@ final class AXProcessLane: @unchecked Sendable {
             if error == .success {
                 consecutiveTimeouts = 0
                 circuitOpenUntil = 0
+                usedRestoreProbe = false
             }
             return nil
         }
@@ -362,6 +373,7 @@ final class AXOperationExecutor: @unchecked Sendable {
         priority: AXOperationPriority,
         operationBudget: TimeInterval? = nil,
         recordsSuccess: Bool = true,
+        restoreFocusProbe: Bool = false,
         operation: @escaping @Sendable () -> (Value?, AXError),
         completion: AXCallback<Value>
     ) {
@@ -394,7 +406,7 @@ final class AXOperationExecutor: @unchecked Sendable {
                 return
             }
             let now = CFAbsoluteTimeGetCurrent()
-            if let retryAfter = lane.circuitDelay(now: now) {
+            if let retryAfter = lane.circuitDelay(now: now, restoreFocusProbe: restoreFocusProbe) {
                 completion.call(AXOperationResult(
                     value: nil,
                     error: .cannotComplete,
@@ -865,14 +877,16 @@ final class AXOperationController {
         pid: pid_t,
         priority: AXOperationPriority = .interactive,
         coalescingKey: String = "focused-window",
+        restoreFocusProbe: Bool = false,
         completion: @escaping @MainActor (AXOperationResult<AXWindowReadSnapshot>) -> Void
     ) {
         submit(
             pid: pid,
             key: coalescingKey,
             priority: priority,
-            operationName: "focused-window",
+            operationName: restoreFocusProbe ? "restore-focused-window" : "focused-window",
             operationBudget: miriAXWindowReadBudget,
+            restoreFocusProbe: restoreFocusProbe,
             callCountEstimate: 10,
             operation: {
                 let deadline = CFAbsoluteTimeGetCurrent() + miriAXWindowReadBudget
@@ -1266,6 +1280,7 @@ final class AXOperationController {
         operationName: String,
         operationBudget: TimeInterval? = nil,
         recordsSuccess: Bool = true,
+        restoreFocusProbe: Bool = false,
         callCountEstimate: Int = 1,
         operation: @escaping @Sendable () -> (Value?, AXError),
         completion: @escaping @MainActor (AXOperationResult<Value>) -> Void
@@ -1295,6 +1310,7 @@ final class AXOperationController {
             priority: priority,
             operationBudget: operationBudget,
             recordsSuccess: recordsSuccess,
+            restoreFocusProbe: restoreFocusProbe,
             operation: operation,
             completion: AXCallback { [weak self] result in
                 if result.disposition == .failed || result.disposition == .circuitOpen || result.elapsed >= 0.05 {
