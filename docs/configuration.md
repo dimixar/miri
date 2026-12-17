@@ -42,7 +42,7 @@ at startup, so disabling it in System Settings stays respected.
   "snapshot_animation_speed": 50,
   "animation_fps": 60,
   "focus_alignment": "default",
-  "new_window_position": "after_active",
+  "new_window_position": "intelligent",
   "minimum_workspace_count": 1,
   "workspace_auto_back_and_forth": false,
   "keyboard_shortcut_backend": "event_tap",
@@ -100,7 +100,13 @@ at startup, so disabling it in System Settings stays respected.
   value atomically rewrites the active config with its normalized replacement.
   Strict centering can leave empty space at the display edge when the first or
   last column is narrower than the viewport.
-- `new_window_position`: `before_active`, `after_active`, or `end`.
+- `new_window_position`: `intelligent` (default), `before_active`, `after_active`,
+  or `end`. Intelligent placement considers the focused window and fully visible
+  app windows, keeping adjacent windows from the same app together when possible.
+  Returning columns use the same rules after minimize or hide. Removing an edge
+  tile pulls its replacement from that side without shifting surviving tiles
+  when possible. An explicit per-rule `open_position` overrides this global setting. Existing
+  explicitly configured placement values retain their behavior.
 - `drag_scroll_speed_percent`: speed of edge scrolling while dragging a tiled
   window, clamped to `25...500`. Defaults to `100` (120–720 points per second,
   increasing as the pointer approaches the edge). `50` halves the speed; `200`
@@ -333,7 +339,8 @@ Rules can match on `bundle_id`, `app_name`, or `title_contains`.
 - `title_exact_match: true`: make `title_contains` match the whole title.
 - `width_ratio`: override the default column width.
 - `workspace`: open on a specific Miri workspace.
-- `open_position`: `before_active`, `after_active`, or `end`.
+- `open_position`: `intelligent`, `before_active`, `after_active`, or `end`.
+  Overrides `new_window_position` for matching windows; omit it to use the global setting.
 
 ## Recovery And Persistence
 

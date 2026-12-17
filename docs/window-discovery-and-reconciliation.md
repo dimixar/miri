@@ -48,9 +48,10 @@ NSWorkspace events provide process-level signals:
   revealed and projected even when it was already Miri's logical active column,
   which keeps Cmd-Tab from focusing an offscreen or parked managed window. If
   the activated app's focused-window endpoint is temporarily unavailable, Miri
-  can safely use a still-managed cached focused identity or that PID's sole
-  managed window; a multi-window app with no valid cache still requires a fresh
-  authoritative identity. If transient-window refresh outlives a quick visit to
+  can use a still-managed cached focused identity or that PID's sole managed
+  window, except when another tile from that app may be returning. A failed
+  focus read during a live scan never reactivates the saved startup window.
+  If transient-window refresh outlives a quick visit to
   an app that was hidden at startup, lifecycle reconciliation still runs in the
   background so its newly shown windows are not lost when focus moves away.
 - Termination: remove the process from every logical context and transition
@@ -87,6 +88,62 @@ focus and main-window signals are queued too instead of being discarded. This
 keeps window-list changes from mutating the real layout while frames are being
 applied and adopts the frontmost application's final focused window afterward.
 
+## Intelligent strip placement
+
+With `new_window_position: intelligent`, ordinary opens use the strip as it was
+before discovery. Only fully visible windows can supply an app match. The
+focused app wins ties; otherwise the most recently focused visible match wins.
+Without a match, the new window takes the focused position. Edge windows move
+outward. At the center, the previous window moves left for a matching app and
+right for another app. The direction reverses if that avoids splitting a group
+of adjacent windows. Existing windows never change relative order.
+
+Discovery places a tile but does not grant focus. A fresh, frontmost-validated
+read can apply its intended screen position. The selected focus alignment still
+applies: strict centering centers, and smart centering can fit a neighboring
+window or center a lone window.
+
+Removal favors keeping visible windows stationary over undoing insertion.
+A gap on the left fills from the left, and a gap on the right fills from the
+right, even when the remaining windows belong to the same app. If that side
+runs out of windows, the other side slides over. For a middle gap, miri keeps
+surviving focus stationary; otherwise it prefers the displaced neighbor, then
+an adjacent same-app window, then the right neighbor.
+
+Insertion history can restore focus to a window that fits in the resulting
+view, but never scrolls back just to reveal it. Only a directly adjacent
+same-app window gets sibling preference. History is local to the workspace,
+bounded to 16 insertions, and not persisted. A changed order, width, camera,
+or focus invalidates incompatible hints.
+
+Hide and quit compact each affected workspace once per batch. If no
+visible tile survives, the most recently focused surviving column is preferred.
+Minimize and hide retain window identities and widths, not a mandatory place in
+the strip. A returning column follows the same placement rules as a new one,
+using what is visible **now**. A row rejoining a surviving stack keeps its row
+position. Close and quit discard those records. Native fullscreen and Space
+transfers use separate restoration paths.
+
+### Manual macOS checks
+
+Use two half-width or three third-width tiles, plus spare tiles on each side.
+Repeat with `default` and `centered_smart` alignment.
+
+- Open a different app at the edge of a visible same-app pair, then close it.
+  The pair should stay where it is, the next outside tile should fill the gap,
+  and the previously focused window should regain focus if it fits.
+- Open a sibling of an unfocused edge window. Confirm the new window takes that
+  edge. Repeat with the sibling only partially visible; it must not anchor.
+- Put two windows of one app together, then open a different app at their
+  boundary. Check the pair stays together. Separate them manually and verify
+  closing one doesn't preferentially focus the other across the intervening app.
+- Minimize a leftmost window, focus the right edge several tiles away, and
+  restore it. With no visible sibling, it should take that right-hand position
+  and receive focus when activated. Repeat with hide/show. Check widths and
+  stacked rows, then quit a multi-window app on both sides of a focused survivor.
+- Open two windows, close them in reverse, then repeat after scrolling or
+  resizing. Neither case should force the strip back to an old scroll position.
+
 ## Focus Tracking Fallback
 
 Some applications do not reliably emit `AXFocusedWindowChanged` when the user
@@ -106,10 +163,11 @@ and a probe that lands during layout or snapshot work is deferred through the
 normal per-PID reconciliation queue.
 
 `AXWindowMiniaturized` for a known tiled window is handled immediately when the
-layout is safe: miri remembers its placement, removes it from the tiled model,
-and projects the remaining windows. Deminiaturization follows the normal
-reconciliation path and can restore the remembered placement. Native fullscreen
-uses the same remember/remove/restore pattern; on exit, a normal window snapshot
+layout is safe: miri remembers its width and stack membership, removes it from
+the tiled model, and projects the remaining windows. Deminiaturization follows
+normal discovery. For a returning frontmost app, miri checks focus after its
+window is back in the model, even if the activation notification arrived first.
+Native fullscreen is separate: on exit, a normal window snapshot
 is restored before the focused-fullscreen guard is re-evaluated, so the window
 can rejoin its prior column without first focusing a neighbor. Native fullscreen
 tracking uses `fullscreenOS` and `FullscreenOSWindowState` names to distinguish
@@ -171,16 +229,25 @@ retry path. This avoids spending background work on menu-bar helpers, text input
 services, launchers, and other AX-noisy processes that are not tileable app
 windows.
 
-If a focused-window notification points at an unknown but manageable window,
-miri treats that as another creation hint. This catches apps where focus becomes
-the first reliable signal that the window is ready.
+When a fresh frontmost focus read identifies a new or returning intelligent
+tile, miri can place that window straight from the read, without awaiting the
+first enumeration retry. The normal manageability and rule checks still apply.
+That one-window read cannot establish that siblings are missing. Enumeration
+still handles incomplete reads, background windows, and Space transitions.
 
-This catches delayed real windows without returning to frequent global scans.
+If a minimize or hide and its return both occur while layout is busy, miri
+remembers the removal even if the next scan sees the same window again.
+It must not adopt focus in the old column first. When a frontmost app reports
+deminiaturization or unhide, a fresh focus read can run once during the first
+AX timeout cooldown. The notification itself never grants focus; the app must
+still be frontmost when its response arrives. Repeated timeouts retain the
+normal per-app backoff.
 
 ## Destroyed And Vanished Windows
 
-If a destroyed AX element matches a known tiled or floating window, miri removes
-it immediately and relayouts.
+For a multi-window app, intelligent mode batches destruction notifications
+until the next main queue turn so a burst can be handled without a fixed delay.
+Other known tiled or floating windows are removed immediately.
 
 If the destroyed AX element is unknown, miri ignores it. This filters frequent
 noise from system helpers such as text input services.
@@ -251,7 +318,9 @@ applied only to newly arriving windows until an authoritative scan finalizes it.
 Routine AX movement, resize, and creation events should prefer targeted per-PID
 reconciliation. Every asynchronous app snapshot carries the PID-local lifecycle
 generation observed at submission; hide, minimize, fullscreen, destruction, and
-termination invalidate only that PID's older result. Active Space and session
+termination invalidate only that PID's older result. Full scans recheck those
+generations when the last app finishes, not just as each reply arrives.
+Active Space and session
 boundaries invalidate the whole full scan. Focus adoption has a separate global
 authority generation and is validated against the current frontmost PID.
 
@@ -284,6 +353,9 @@ Useful log lines in `~/.config/miri/debug.log`:
   different managed focused window and adopted its column.
 - `ax observer registration failed`: registering an AX notification for an app
   failed; the line includes the PID, notification name, and AX error code.
+- `restore focus probe`: the result of a frontmost restore read.
+- `full scan preserved strip`: a scan with no layout changes left the strip
+  alone while the frontmost app was unavailable.
 - `ax operation=... pid=... disposition=...`: a slow, failed, circuit-open, or
   superseded per-PID operation. The line includes AX error, queue wait, elapsed
   time, budget exhaustion, estimated AX call count, and adaptive `retryAfter`;
