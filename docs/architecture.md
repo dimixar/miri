@@ -26,20 +26,28 @@ Sources/Miri/Debug/         debug logging
 Sources/Miri/System/        SessionController, Accessibility and SkyLight wrappers
 ```
 
-All stateful application components are main-actor isolated. Components emit
-typed facts or requests to the coordinator and do not retain one another. The
-layout controller receives narrow query/action closures instead of retaining
-the coordinator. The only unchecked cross-thread wrappers are the
-lock-protected display-link adapter, the synchronous main-run-loop callback
-value bridge, and the low-level SkyLight wrapper.
+The coordinator and mutable workspace graph live on the main actor. Components
+emit typed facts or requests to the coordinator. The layout controller receives
+narrow query/action closures instead of retaining the coordinator. Worker-side
+state has its own synchronization: for example, `AXOperationExecutor` and
+`AXProcessLane` use locks to protect scheduling and process health. The
+[AX boundary check](../scripts/check-ax-boundary.sh) audits direct calls to
+remote Accessibility APIs.
+
+`ConfigStore` owns the selected config file, its modification metadata, the
+last valid document, and resolved runtime settings. Reload and Settings save
+results return to the coordinator, which reconfigures workspace capacity,
+input, persistence, reconciliation timers, discovery, and layout.
 
 ## Core Model
 
 miri keeps its own logical model instead of treating the current AX frames as
 the source of truth.
 
-- `Workspace`: ordered columns plus active-column and scroll state, the
-  per-workspace fullscreen override, and per-window presentation suspension.
+- `Workspace`: ordered columns, active column, scroll offset, `StripMemory`,
+  the per-workspace fullscreen override, and per-window presentation suspension.
+- `Column`: stable ID, shared width, ordered window rows, height ratios, and
+  active row. Horizontal placement operates on columns, not individual rows.
 - `ManagedWindow`: AX element, process ID, optional CG window ID, bundle ID,
   app name, title, width metadata, native macOS `fullscreenOS` state, and the
   independent per-window `fullscreenLayout` designation.
@@ -55,18 +63,16 @@ global AX messaging timeout without blocking input, layout state, or healthy
 applications. Composite reads also have whole-operation budgets, and full scans
 have an outer completion deadline. Each PID shares an adaptive circuit breaker
 across discovery, focused-window reads, frame writes, focus actions, transient
-checks, and observer registration. Superseded frame/focus work is physically removed from lane queues and failed
-latest state is retried after recovery. Visible windows are correctively written
-even when the cached requested frame is unchanged; stable parked windows may
-still skip redundant writes. PID-local lifecycle generations reject stale app
-snapshots, a global generation invalidates full scans across native Space or
-session boundaries, and a separate global focus-adoption generation rejects
-A→B→A activation races. Discovery never adopts focus directly; an authoritative
-frontmost-PID probe may use its fresh result, a still-managed cached focused
-identity, or the sole managed window for that PID. Snapshot animation shows the
-overlay before parking real windows, waits for bounded parking results before
-starting the frame runner, and waits for final AX application before removing
-the overlay.
+checks, and observer registration. The lanes remove superseded frame and focus
+requests and retry only the latest state after recovery. Visible windows receive
+corrective writes even if the cached requested frame is unchanged. Stable parked
+windows can skip redundant writes.
+
+PID-local lifecycle generations reject stale app snapshots, including results
+that became stale while a full scan waited for other apps. A global generation
+invalidates full scans across native Space or session boundaries. A separate
+focus-adoption generation rejects A→B→A activation races.
+
 CoreGraphics window IDs and bounds provide geometry data for reconciliation,
 persistence, Space-context matching, debugging, and cleanup. Private AX-to-ID
 mapping is optional worker-side enrichment and does not gate focused-window or
@@ -120,6 +126,51 @@ windows without reapplying already-restored windows. The launch-settling deadlin
 is retired after 30 seconds and cannot restart for that PID until the application
 terminates, except that a session pause cancels it in a restartable state. A
 relaunch receives a new PID and a fresh settling period.
+
+## Strip placement and focus
+
+Placement answers two separate questions: **where does the column belong in the
+strip**, and **which part of the strip should be visible**? Discovering a window
+can answer the first without giving it focus.
+
+1. **Measure before mutation.** [StripGeometry](../Sources/Miri/Layout/StripGeometry.swift)
+   builds a `StripSnapshot` from the logical layout, not parked AX frames or
+   animation layers. Visibility uses the entire visual width after gaps. A
+   stack occupies one slot; all its rows can supply an app match.
+2. **Choose a position.** [StripInsertion](../Sources/Miri/Windows/StripInsertion.swift)
+   chooses the insertion index and anchor. [StripRemoval](../Sources/Miri/Windows/StripRemoval.swift)
+   selects surviving focus and a position to preserve. `withStripRecovery`
+   computes one plan per affected workspace before a batch changes the graph.
+   Removing only a row does not create a horizontal gap.
+3. **Resolve the view.** A `StripPin` pairs a column ID with a pre-change slot
+   and its left edge, center, or right edge. `placementOffset` aligns those
+   coordinates even when widths differ, then applies focus alignment and
+   visibility constraints. [StripMemory](../Sources/Miri/Windows/StripMemory.swift)
+   keeps focus recency and short-lived insertion candidates in the workspace.
+   Removal can use a compatible history entry as a focus hint, never as a saved
+   scroll offset to replay.
+
+[TemporaryStripPlacements](../Sources/Miri/Windows/TemporaryStripPlacements.swift)
+tracks live AX identities within a logical Space across minimize and hide. A
+returning column keeps its ID and width but runs through current placement. A
+row can rejoin a surviving stack, preserving row order and relative heights.
+This in-memory state is separate from the persisted startup layout.
+
+### Confirming macOS focus
+
+A background discovery keeps the working view in place. A fresh focused-window
+read from the current frontmost PID can confirm a pending insertion or admit
+one eligible tile before enumeration finishes. That read is not evidence that
+other windows disappeared. An ordinary failed read can sometimes fall back to a
+known focused identity or the PID's sole managed window. Neither can confirm a
+pending insertion, and a pending return for that PID in the current context
+blocks this fallback. Only a startup scan can replay persisted focus.
+
+A frontmost show or deminiaturize notification allows one focused read during
+the first AX timeout cooldown. Further timeouts retain normal backoff. An
+unchanged live scan can skip projection while the frontmost app is unavailable.
+See [placement policy and manual checks](window-discovery-and-reconciliation.md#intelligent-strip-placement)
+and [restore diagnostics](troubleshooting.md#restoring-a-hidden-or-minimized-window).
 
 ## Termination And Cleanup
 

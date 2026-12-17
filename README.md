@@ -1,111 +1,127 @@
 <div align="center">
 
-<img src="./assets/MiriIcon.png" alt="Miri app icon" width="160">
+<img src="assets/MiriIcon.png" alt="Miri app icon" width="112">
 
-# miri
+# Miri
 
-[![License](https://img.shields.io/badge/license-MIT-111111?style=flat-square)](./LICENSE)
+**Keyboard-first scrolling window management for macOS**
 
-[Watch the demo video](https://dimixar.github.io/miri/assets/repo/demo.html)
-
-_Niri-ish, keyboard-first window management for macOS._
+[Watch the demo](https://dimixar.github.io/miri/assets/repo/demo.html) · [Install](#installation) · [Shortcuts](#essential-shortcuts) · [Documentation](docs/README.md)
 
 </div>
 
-miri arranges app windows in horizontally scrolling columns. Navigate by
-keyboard, group windows into stacked rows, and switch between virtual
-workspaces without entering native macOS fullscreen.
+Miri arranges windows in a horizontal strip. Open another window and the strip
+extends instead of squeezing every window onto one screen. Move focus left or
+right and the view scrolls with you.
 
-Inspired by [Niri](https://github.com/YaLTeR/niri) and the archived
-[`maria-rcks/miri`](https://github.com/maria-rcks/miri), this project is maintained
-independently and is no longer a fork.
-
-## Status
-
-miri is **source-first**: build with Swift or package a local app using the
-commands below. If you're comfortable with ad-hoc signed, non-notarized builds,
-you can download the latest Apple Silicon DMG from
-[GitHub Releases](https://github.com/dimixar/miri/releases), including nightly
-prereleases.
-
-It is designed and tested for **one MacBook built-in display**. External and
-multi-display configurations are outside the current scope and untested.
+![Two columns are visible: window A on the left and windows B and C stacked on the right. Focus right to reveal window D in the next column.](assets/repo/layout.svg)
 
 ## Features
 
-- **Scrolling columns and optional stacks.** Resize columns and independently
-  adjust the heights of up to three windows in each column.
-- **Focus alignment.** Reveal the focused window with minimal scrolling, always
-  center it, or use Smart Centered to keep visible windows stationary and fit a
-  neighbor when possible. See [alignment rules](docs/configuration.md#layout).
-- **Virtual workspaces.** Each keeps its own focus and scroll position, with
-  separate state for inferred native macOS Spaces.
-- **Floating and layout fullscreen.** Untile an individual window or fill the
-  usable workspace without creating a macOS Space. Choose workspace fullscreen
-  or remember fullscreen separately for each window while keeping focus navigation.
-- **Persistent layouts.** Restore column order, widths, and focus across restarts,
-  with window restoration on quit and crash cleanup.
-- **Optional snapshot animations.** Animate movement and resizing using captured
-  window images, not live video.
-- **Window rules.** Match apps or window titles to control tiling, placement,
-  and width.
-- **Recovery and app isolation.** Handle lock/sleep and window lifecycle changes;
-  an unresponsive app does not block window management for healthy apps.
+- **Intelligent placement.** Open a second browser window and Miri puts it next
+  to a fully visible browser window when possible. Windows you deliberately
+  separated stay separate. Close a window and Miri tries to keep the others still.
+- **Adjustable columns and stacks.** Cycle through widths, stack up to three
+  windows in a column, and adjust their heights independently. Choose how much
+  the view scrolls when focus changes.
+- **Virtual workspaces.** Each remembers its focus and scroll position. Switch
+  projects without creating a native macOS Space.
+- **Floating and fullscreen.** Take one window out of the strip or fill the
+  workspace. Fullscreen can follow the workspace or individual windows.
+- **Layout recovery.** Miri can restore your layout across restarts and return
+  tiled windows to their original frames on quit.
+- **Optional animations.** Animate transitions with still images of your
+  windows, or switch instantly without granting Screen Recording access.
 
-## How The Layout Works
+## Installation
 
-![A horizontal workspace: two columns on screen, two stacked windows in the second column, and a third column offscreen to the right.](assets/repo/layout.svg)
+Miri requires **macOS 26 or newer**. It is designed and tested for a single
+MacBook built-in display. External and multi-display setups are untested.
 
-New windows open in separate columns. Moving focus to an offscreen column
-scrolls the view to reveal it. Miri workspaces are virtual layouts, distinct
-from native macOS Spaces.
+You can [build from source](#development) or download an Apple Silicon disk
+image. Downloads are **ad-hoc signed, not notarized by Apple**.
 
-Stacking is off by default. Enable two or three rows in **Settings → Layout →
-Stacked columns**, then use `LAlt+Shift+H` / `LAlt+Shift+L` to join windows.
-Stacked windows share a column width but can have different heights.
+1. Download a `.dmg` from [GitHub Releases](https://github.com/dimixar/miri/releases).
+   Nightly builds are marked as prereleases.
+2. Quit any running copy of Miri. Open the disk image and drag **Miri.app**
+   into **Applications**.
+3. Launch **Miri** from Applications. If macOS blocks the first launch, see
+   [Opening a downloaded build](docs/troubleshooting.md#opening-a-downloaded-build).
 
-Choose **Per workspace** or **Per window** under **Settings → Layout → Layout
-fullscreen**. Per-window fullscreen restores normal tiling when you focus a
-normal window and returns to fullscreen when you refocus a fullscreen window.
-Its additional vertical-navigation setting can focus other rows before falling
-back to held workspace navigation. See [layout fullscreen](docs/configuration.md#layout-fullscreen).
+### First launch
 
-## Requirements
+Grant **Accessibility** so Miri can focus, move, and resize windows. macOS may
+also ask for **Input Monitoring** for shortcuts and wake recovery. **Screen
+Recording** is only needed for snapshot animations. If macOS requires a restart,
+setup resumes where you left off.
 
-- macOS 26 or newer.
-- To build from source: Xcode 26 or newer (macOS SDK 26 or newer and a Swift 6
-  toolchain).
-- Accessibility permission for window management.
-- Input Monitoring permission may be needed for the `event_tap` shortcut
-  backend and for detecting managed-window interaction after session recovery.
-- Screen Recording permission is needed for snapshot animations.
+Choose your layout and select **Start using Miri** to begin tiling. To start
+Miri automatically, enable **Settings → General → Startup → Launch at login**
+in the packaged app.
 
-First-run onboarding checks permissions and lets you choose alignment, margins,
-and animations before tiling starts. If Screen Recording access requires a
-restart, setup resumes at the same step.
+## Getting started
 
-If you run miri from a terminal, macOS may request permissions for that terminal
-app rather than for a packaged `Miri.app`. See
-[permission troubleshooting](docs/troubleshooting.md#permissions).
+Open two regular app windows, such as a browser and a text editor. Finder is
+ignored by default. Hold **left Option** (`LAlt`) and press `H` or `L` to move
+between columns. Add Control to cycle the focused column's width.
 
-## Install And Run
+To put a reference window above or below your editor, enable two rows in
+**Settings → Layout → Stacked columns**. Focus the window you want to move,
+then press `LAlt+Shift+H` or `LAlt+Shift+L` toward the editor. New windows still
+open in their own columns until you move them into a stack.
 
-Download a `.dmg` from [Releases](https://github.com/dimixar/miri/releases), open
-it, and drag **Miri.app** into **Applications**.
+### Essential shortcuts
 
-These builds are **ad-hoc signed, not Apple-notarized**. Browser downloads are
-quarantined by macOS, which may block the first launch. If you trust the download,
-run this in Terminal after copying the app to Applications and before opening it:
+| Shortcut | Action |
+| :-- | :-- |
+| `LAlt+H` / `LAlt+L` | Focus the column to the left / right |
+| `LAlt+J` / `LAlt+K` | Focus down / up; hold at the edge to switch workspaces |
+| `LAlt+Shift+H` / `LAlt+Shift+L` | Move a window left / right, joining a stack if there is room |
+| `LAlt+Ctrl+H` / `LAlt+Ctrl+L` | Cycle column width backward / forward |
+| `LAlt+1` … `LAlt+9` | Focus an existing numbered workspace |
+| `LAlt+0` | Return to the previous workspace |
+| `LAlt+Shift+F` | Toggle layout fullscreen |
+| `LAlt+Ctrl+F` | Toggle floating |
 
-```bash
-xattr -dr com.apple.quarantine /Applications/Miri.app
-open /Applications/Miri.app
-```
+Switching workspaces with `J` or `K` takes a **750 ms hold** by default.
+Release and press again to cross another boundary. Numbered shortcuts are immediate.
+[All default shortcuts](docs/configuration.md#default-shortcuts)
+can be changed or disabled in **Settings → Shortcuts**.
 
-This removes quarantine only from Miri, not system-wide. Repeat for a newly
-downloaded build if macOS quarantines it again.
+## Customization
 
-Build and run from source:
+<img src="assets/repo/menu-bar.png" alt="The menu bar expands the active workspace into app icons and shows a preview of the last-focused column on other workspaces." width="284">
+
+Open **Settings…** from Miri's menu bar icon. A few useful starting points:
+
+- **Layout → New windows** controls where new and returning windows appear.
+  [Intelligent placement](docs/configuration.md#window-placement) uses what's
+  visible now, not a minimized window's previous horizontal position.
+- **Window Rules** lets you ignore an app, float a particular window, or send
+  it to a specific workspace. See the [rule example](docs/configuration.md#window-rules).
+- **Workspace Bar** controls the menu bar's icons, colors, and indicators.
+
+Prefer JSON? Choose **Open Config** in the menu bar. Miri reloads valid changes
+and keeps the last working settings if an edit fails. See the
+[configuration reference](docs/configuration.md) and [default file](miri.config.json).
+
+## Limitations and troubleshooting
+
+- **Paused after unlocking or waking?** Click, scroll, or type in a managed
+  window to [resume tracking](docs/troubleshooting.md#miri-appears-paused-after-unlock-or-wake).
+- **Missing window?** Choose **Rescan Windows** from the menu bar. Check
+  [tiling rules and permissions](docs/troubleshooting.md#window-did-not-tile) or
+  [focus after restoring a window](docs/troubleshooting.md#restoring-a-hidden-or-minimized-window).
+  Some apps expose incomplete Accessibility data.
+- **Native Spaces** are inferred from visible windows. Two Spaces with identical
+  window sets can be indistinguishable. Mission Control and native fullscreen
+  transitions may need a rescan. Miri also uses some [private macOS APIs](docs/architecture.md#private-and-undocumented-api-scope)
+  that can change between releases.
+
+## Development
+
+Use Xcode 26 or newer with the macOS 26 SDK or newer and Swift 6. Quit the
+packaged app before running from source: only one instance runs per user.
 
 ```bash
 git clone https://github.com/dimixar/miri.git
@@ -113,125 +129,27 @@ cd miri
 swift run miri
 ```
 
-Build an optimized binary:
+Running from the repository uses its `miri.config.json` unless an existing
+`MIRI_CONFIG` file takes precedence. macOS may grant permissions to the terminal
+rather than to `Miri.app`. For an optimized binary, run `swift build -c release`
+and launch `.build/release/miri`.
+
+Run the tests and the Accessibility boundary check (requires `rg` from ripgrep):
 
 ```bash
-swift build -c release
-.build/release/miri
+swift test
+scripts/check-ax-boundary.sh
 ```
 
-## Packaging Locally
+To test the packaged app on Apple Silicon, run `scripts/package-app.sh` and
+open `dist/Miri.app` or copy it to Applications. To build just the distribution
+disk image, run `scripts/package-macos.sh --version 0.1.0`. This produces
+`dist/Miri-0.1.0-arm64-darwin.dmg`.
 
-Build a local `.app` bundle:
+## Documentation and acknowledgements
 
-```bash
-scripts/package-app.sh
-open dist/Miri.app
-```
+[User guides and developer references](docs/README.md) · [MIT license](LICENSE)
 
-Build a local Apple Silicon macOS DMG:
-
-```bash
-scripts/package-macos.sh --version 0.1.0
-open dist/Miri-0.1.0-arm64-darwin.dmg
-```
-
-## Default Shortcuts
-
-Default shortcuts use **left Option** (`lalt`). Everything else passes through
-unless configured otherwise.
-
-| Shortcut | Action |
-| :-- | :-- |
-| `LAlt+1`..`LAlt+9` | Focus workspace by dynamic index |
-| `LAlt+0` | Focus previous workspace |
-| `LAlt+J` / `LAlt+K` | Focus row down / up; hold at the edge to change workspace |
-| `LAlt+H` / `LAlt+L` | Focus column left / right |
-| `LAlt+[` / `LAlt+]` | Focus first / last column |
-| `LAlt+Home` / `LAlt+End` | Focus first / last column |
-| `LAlt+Shift+1`..`LAlt+Shift+9` | Move column to workspace |
-| `LAlt+Shift+J` / `LAlt+Shift+K` | Reorder row down / up; hold at the edge to move that window to another workspace |
-| `LAlt+Shift+H` / `LAlt+Shift+L` | Move focused window into the adjacent column or a new column |
-| `LAlt+Shift+[` / `LAlt+Shift+]` | Move column to first / last |
-| `LAlt+Shift+F` | Toggle layout fullscreen using the selected behavior |
-| `LAlt+Ctrl+F` | Toggle focused window floating/tiled |
-| `LAlt+Ctrl+J` / `LAlt+Ctrl+K` | Smaller / larger row height preset (no wrapping) |
-| `LAlt+Ctrl+H` / `LAlt+Ctrl+L` | Cycle active column width preset |
-| `LAlt+Ctrl+-` / `LAlt+Ctrl+=` | Nudge active column width |
-| `LAlt+Ctrl+Shift+H` / `LAlt+Ctrl+Shift+L` | Cycle every tiled window width preset |
-| `LAlt+Ctrl+Shift+-` / `LAlt+Ctrl+Shift+=` | Nudge every tiled window width |
-
-Shortcut handling can use either a CG event tap or Carbon registered hot keys.
-See [Configuration](docs/configuration.md#shortcuts).
-
-Workspace boundary holds default to **750ms**. Release cancels; each crossing
-requires a fresh press. Explicit older bindings are preserved. Change or disable
-bindings in **Settings → Shortcuts**; the reference covers
-[stacking, fullscreen, floating, and legacy bindings](docs/configuration.md#shortcuts).
-
-## Menu Bar And Settings
-
-<img src="assets/repo/menu-bar.png" alt="Miri menu bar: workspace 1 is active and expanded into stacked app icons; workspace 2 shows its last-focused app and workspace 3 is empty." width="284">
-
-The active workspace expands into app icons; inactive workspaces show their
-number and last-focused app, if any. In per-window fullscreen mode, the fullscreen
-indicator follows the workspace's focused window and stays on an inactive
-workspace if that window was fullscreen when you left. Appearance and colors
-are [configurable](docs/configuration.md#menu-bar).
-
-Open **Settings…** from the menu bar to edit the active JSON config and reload
-in place. The menu also offers config access, window rescanning, permission
-recovery, and **Quit Miri** with window restoration.
-
-For a packaged, code-signed app, enable **Settings → General → Startup → Launch
-at login** after onboarding. This native macOS preference applies immediately,
-independently of saving the config. Only one Miri instance runs per user.
-
-## Session Lock And Sleep Recovery
-
-miri pauses while locked, asleep, or outside the active desktop session. After
-unlock or wake, click, scroll, or type in a managed window to resume tracking;
-a registered Miri hot key with a managed window focused also works. If no
-windows are known, recovery starts automatically. See
-[recovery troubleshooting](docs/troubleshooting.md#miri-appears-paused-after-unlock-or-wake)
-and the [recovery sequence](docs/architecture.md#session-availability-flow).
-
-## Configuration
-
-miri selects the first existing config path from:
-
-1. `MIRI_CONFIG`
-2. `./miri.config.json`
-3. `$XDG_CONFIG_HOME/miri/config.json`
-4. `~/.config/miri/config.json`
-
-A malformed selected file reports an error and does not silently fall through
-to a lower-priority path. Hot reload keeps the last known-good config active.
-
-The repository includes a complete default [`miri.config.json`](miri.config.json).
-See [Configuration](docs/configuration.md) for setting descriptions, focus
-alignment modes, shortcut backend tradeoffs, active-rescan reliability settings,
-rule syntax, and menu bar options.
-
-## Notes And Limitations
-
-- Native macOS Space handling is inferred from visible windows. If two Spaces
-  expose indistinguishable window sets, miri may not be able to tell them apart.
-- Apps with incomplete Accessibility support can behave unpredictably. Active
-  rescans help with missed events but cannot fix incorrect window data; use
-  [ignore rules](docs/configuration.md#window-rules) for persistently problematic
-  apps. Disabling active rescans can reduce idle CPU and battery use.
-- Mission Control and native fullscreen transitions may need a later rescan.
-- Window control is primarily Accessibility-based, but miri uses private APIs
-  and undocumented macOS contracts for narrow gaps. These may change between
-  macOS releases. See the [API scope and fallbacks](docs/architecture.md#private-and-undocumented-api-scope).
-- Keep verbose debug logging disabled outside investigation sessions.
-
-## Documentation
-
-- [Configuration](docs/configuration.md): layout, rules, shortcuts, and appearance.
-- [Troubleshooting](docs/troubleshooting.md): permissions, recovery, and app issues.
-- [Architecture](docs/architecture.md): code structure, event flow, and API usage.
-- [Window discovery and reconciliation](docs/window-discovery-and-reconciliation.md).
-- [Snapshot animation](docs/snapshot-animation.md).
-- [Documentation index and historical research](docs/README.md).
+Inspired by [Niri](https://github.com/YaLTeR/niri) and the archived
+[`maria-rcks/miri`](https://github.com/maria-rcks/miri). Miri is maintained
+independently and is no longer a fork.

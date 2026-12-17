@@ -1,28 +1,30 @@
 # Configuration
 
-miri selects the first existing JSON configuration path in this order:
+Choose **Settings…** in the menu bar to edit preferences, or **Open Config**
+to edit JSON. For a starting point, see the [example](#example) or the
+[complete defaults](../miri.config.json).
 
-1. `MIRI_CONFIG`
-2. `./miri.config.json`
-3. `$XDG_CONFIG_HOME/miri/config.json`
-4. `~/.config/miri/config.json`
+[Layout](#layout) · [Window placement](#window-placement) · [Animation](#animation) · [Default shortcuts](#default-shortcuts) · [Window rules](#window-rules) · [Recovery](#recovery-and-persistence) · [Menu bar](#menu-bar)
 
-It does not skip a malformed selected file in favor of a lower-priority path.
-The active config file is watched and valid changes are hot-reloaded. If a
-change cannot be parsed, miri keeps running with the previous config and reports
-the failure. Unknown root keys and unknown keys inside `rules` are rejected
-instead of being silently discarded by Settings. The legacy
-`center_focused_column` key is accepted only for the documented
-focus-alignment migration.
+## Which file is active?
 
-`ConfigStore` exclusively owns the selected source, modification metadata,
-last valid document, and resolved runtime configuration. Reload and Settings
-save results return to the coordinator, which reconfigures workspace capacity,
-input, persistence, reconciliation timers, discovery, and layout in that
-order. A timer or UI controller never mutates configuration consumers directly.
+At startup Miri uses the first existing file in this order:
 
-The repository includes a complete default config at
-[`miri.config.json`](../miri.config.json).
+1. The file named by `MIRI_CONFIG`, if set.
+2. `miri.config.json` in the current working directory. Running `swift run miri`
+   from the repository normally selects the checked-in file.
+3. `$XDG_CONFIG_HOME/miri/config.json` **if `XDG_CONFIG_HOME` is set**,
+   otherwise `~/.config/miri/config.json`. These are alternatives, not two checks.
+
+If no file exists, Miri uses built-in defaults. With no selected file, Settings
+saves to `~/.config/miri/config.json`. To use a custom path, create the file
+there before launching Miri and make sure the app sees the environment variable.
+
+A malformed file stops the search. Miri reports the error and uses built-in
+defaults at startup or keeps the last working settings during a reload. Fix the
+selected file and save it again; valid edits reload automatically. Unknown keys
+at the root or inside `rules` are rejected. The legacy `center_focused_column`
+key is accepted only for [focus alignment migration](#layout).
 
 **Launch at login** is a native macOS preference, not a JSON config key.
 Manage it under Settings → General → Startup in the packaged `Miri.app` after
@@ -32,43 +34,28 @@ at startup, so disabling it in System Settings stays respected.
 
 ## Example
 
+A complete file requires `default_width_ratio` and `rules`. Other settings can
+be omitted. The `rules` array replaces the built-in list: use `[]` for no rules,
+or keep the Finder rule below to leave Finder unmanaged.
+
+This setup gives each column half the screen, allows two rows per column and
+keeps intelligent placement enabled. It does not stack new windows automatically.
+
 ```json
 {
-  "default_width_ratio": 0.67,
-  "preset_width_ratios": [0.33, 0.5, 0.67, 1.0],
-  "layout_fullscreen_mode": "per_workspace",
-  "fullscreen_vertical_navigation": "switch_workspaces",
-  "animation_strategy": "snapshot",
-  "snapshot_animation_speed": 50,
-  "animation_fps": 60,
-  "focus_alignment": "default",
+  "default_width_ratio": 0.5,
+  "rows_per_column": 2,
   "new_window_position": "intelligent",
-  "minimum_workspace_count": 1,
-  "workspace_auto_back_and_forth": false,
-  "keyboard_shortcut_backend": "event_tap",
-  "excluded_keybindings": ["cmd+shift+5"],
-  "keybindings": {
-    "column_left": ["lalt+h"],
-    "column_right": ["lalt+l"]
-  },
-  "restore_on_exit": true,
-  "persist_layout": true,
-  "window_reconciliation_interval_ms": 60000,
-  "ax_created_placeholder_probe_cooldown_ms": 1000,
-  "active_rescan_enabled": true,
-  "active_rescan_bundle_ids": ["notion.id"],
   "rules": [
-    {
-      "bundle_id": "com.apple.finder",
-      "behavior": "ignore"
-    }
+    { "bundle_id": "com.apple.finder", "behavior": "ignore" }
   ]
 }
 ```
 
 ## Layout
 
-- `default_width_ratio`: default column width as a fraction of the viewport.
+- `default_width_ratio`: default column width as a fraction of the viewport,
+  clamped to `0.2...2.0`. The built-in default is `0.67`.
 - `preset_width_ratios`: ratios used by width cycling commands.
 - `rows_per_column`: maximum rows per column, `1...3`, default `1`. A single
   window fills the height; new windows always create a separate column. Lowering
@@ -100,13 +87,8 @@ at startup, so disabling it in System Settings stays respected.
   value atomically rewrites the active config with its normalized replacement.
   Strict centering can leave empty space at the display edge when the first or
   last column is narrower than the viewport.
-- `new_window_position`: `intelligent` (default), `before_active`, `after_active`,
-  or `end`. Intelligent placement considers the focused window and fully visible
-  app windows, keeping adjacent windows from the same app together when possible.
-  Returning columns use the same rules after minimize or hide. Removing an edge
-  tile pulls its replacement from that side without shifting surviving tiles
-  when possible. An explicit per-rule `open_position` overrides this global setting. Existing
-  explicitly configured placement values retain their behavior.
+- `new_window_position`: controls [window placement](#window-placement) for new
+  and returning columns. Defaults to `intelligent`.
 - `drag_scroll_speed_percent`: speed of edge scrolling while dragging a tiled
   window, clamped to `25...500`. Defaults to `100` (120–720 points per second,
   increasing as the pointer approaches the edge). `50` halves the speed; `200`
@@ -147,22 +129,42 @@ at startup, so disabling it in System Settings stays respected.
 - `layout_fullscreen_mode`: `per_workspace` (default) or `per_window`.
 - `fullscreen_vertical_navigation`: `switch_workspaces` (default) or
   `focus_windows_first`. Applies only to per-window layout fullscreen.
-- `width_resize_mode`: `default` or `intelligent`.
-- `ax_created_placeholder_probe_cooldown_ms`: per-app cooldown for short
-  placeholder-window probes after an already-tracked app emits a tiny
-  `AXCreated` placeholder. `0` disables this rate limit.
-- `active_rescan_enabled`: reliability mode for apps that miss useful
-  Accessibility window events. When enabled and a listed bundle is present in
-  the tiled layout, miri runs targeted per-PID rescans once per second and on
-  user input until that bundle is gone. It is enabled by default for better
-  stale-window recovery. This is only a mitigation for broken app Accessibility
-  behavior; apps that miss lifecycle events or report stale AX frames can still
-  behave unpredictably while tiled.
-- `active_rescan_bundle_ids`: bundle IDs that trigger active rescans. The
-  default list includes `notion.id`. Disable active rescans to reduce idle CPU
-  and battery use; if a disabled app still causes stale-window trouble, prefer
-  adding that app to window rules with `behavior: "ignore"` so miri does not
-  tile it.
+- `width_resize_mode` (**Settings → Layout → Resize behavior**) is separate from
+  window placement. `default` (Standard) uses normal focus alignment after a
+  width change. `intelligent` grows the focused column toward the side with more
+  room and keeps that direction for repeated increases. When shrinking from full
+  width, the first and last columns keep their outer edge; middle columns follow
+  the last horizontal direction. Miri adjusts the view to keep the result visible
+  when it fits. This applies to single-column presets and nudges, not batch resizing.
+
+### Window placement
+
+Choose **Settings → Layout → New windows**, or set `new_window_position`:
+
+| Value | Where the new column goes |
+| :-- | :-- |
+| `intelligent` (default) | Next to a fully visible window from the same app, otherwise beside the focused column |
+| `before_active` | Immediately to the left of the active column |
+| `after_active` | Immediately to the right of the active column |
+| `end` | After the last column, even if it is offscreen |
+
+Intelligent placement prefers the focused matching window, then the most
+recently focused fully visible match. It avoids splitting adjacent groups when
+possible and never rearranges existing windows to group an app. If neither a
+match nor the focused column is fully visible, insertion falls back to
+`after_active`. [Window rules](#window-rules) can override this choice. An
+existing explicit setting stays in effect when you upgrade.
+
+For example, with **Browser · Editor · Chat** fully visible and Editor focused,
+opening another browser window gives **Browser · Browser · Editor · Chat** in
+strip order. The screen may scroll to show the new window. If the first browser
+were offscreen, it would not draw the new one away from Editor.
+
+Closing a column leaves the remaining windows in place where possible. A gap at
+an edge fills from that side first. Restoring a minimized or hidden column keeps
+its width but uses the **current** view rather than its old horizontal position.
+A returning row can rejoin its original stack if there is room. For details see
+[intelligent strip placement](window-discovery-and-reconciliation.md#intelligent-strip-placement).
 
 ## Animation
 
@@ -187,6 +189,33 @@ ScreenCaptureKit backend. See [Snapshot animation](snapshot-animation.md).
 
 ## Shortcuts
 
+### Default shortcuts
+
+`LAlt` means **left Option** with the default shortcut backend. Edit these
+bindings under **Settings → Shortcuts**. The [default JSON](../miri.config.json)
+lists the corresponding action names.
+
+| Shortcut | Action |
+| :-- | :-- |
+| `LAlt+1` … `LAlt+9` | Focus an existing numbered workspace |
+| `LAlt+0` | Return to the previous workspace |
+| `LAlt+H` / `LAlt+L` | Focus the column to the left / right |
+| `LAlt+J` / `LAlt+K` | Focus down / up; hold at the edge to switch workspaces |
+| `LAlt+[` / `LAlt+]` or `LAlt+Home` / `LAlt+End` | Focus the first / last column |
+| `LAlt+Shift+1` … `LAlt+Shift+9` | Move the whole column to a numbered workspace |
+| `LAlt+Shift+H` / `LAlt+Shift+L` | Move the focused window left / right into an adjacent or new column |
+| `LAlt+Shift+J` / `LAlt+Shift+K` | Move a row down / up; hold at the edge to transfer that window to another workspace |
+| `LAlt+Shift+[` / `LAlt+Shift+]` or `LAlt+Shift+Home` / `LAlt+Shift+End` | Move the column to the first / last position |
+| `LAlt+Shift+F` | Toggle [layout fullscreen](#layout-fullscreen) |
+| `LAlt+Ctrl+F` | Toggle [floating](#floating-windows) |
+| `LAlt+Ctrl+J` / `LAlt+Ctrl+K` | Select a smaller / larger row height preset without wrapping |
+| `LAlt+Ctrl+H` / `LAlt+Ctrl+L` | Cycle the focused column's width preset backward / forward |
+| `LAlt+Ctrl+-` / `LAlt+Ctrl+=` | Nudge the focused column narrower / wider |
+| `LAlt+Ctrl+Shift+H` / `LAlt+Ctrl+Shift+L` | Cycle width presets for all tiled columns backward / forward |
+| `LAlt+Ctrl+Shift+-` / `LAlt+Ctrl+Shift+=` | Nudge all tiled columns narrower / wider |
+
+### Shortcut backends
+
 `keyboard_shortcut_backend` controls how global shortcuts are captured:
 
 - `event_tap`: full compatibility. miri uses a CG event tap, supports
@@ -208,6 +237,8 @@ managed window is focused.
 
 `keybindings` is merged with built-in defaults by action name. Set an action to
 `[]` to disable it. `excluded_keybindings` always wins when using `event_tap`.
+
+### Moving between rows and workspaces
 
 `row_down` / `row_up` default to `lalt+j` / `lalt+k`: focus the next/previous
 row, or hold at the bottom/top boundary to switch workspace. Repeats that started
@@ -281,12 +312,19 @@ mode, where the dropdown is hidden:
   top/bottom edge, or in a single-window column, it falls back to held workspace
   navigation while preserving the destination's remembered focus.
 
-For example, to enable per-window fullscreen with row navigation first:
+To try per-window fullscreen with row navigation first, set
+`layout_fullscreen_mode` to `per_window` and `fullscreen_vertical_navigation`
+to `focus_windows_first`. Here is a complete example:
 
 ```json
 {
+  "default_width_ratio": 0.67,
+  "rows_per_column": 2,
   "layout_fullscreen_mode": "per_window",
-  "fullscreen_vertical_navigation": "focus_windows_first"
+  "fullscreen_vertical_navigation": "focus_windows_first",
+  "rules": [
+    { "bundle_id": "com.apple.finder", "behavior": "ignore" }
+  ]
 }
 ```
 
@@ -331,7 +369,14 @@ keys, and punctuation.
 
 ## Window Rules
 
-Rules can match on `bundle_id`, `app_name`, or `title_contains`.
+Under **Settings → Window Rules**, add a rule for a particular app or title.
+Each rule needs at least one of `bundle_id`, `app_name`, or `title_contains` to
+match. All supplied conditions must match. Bundle IDs and app names are exact;
+title comparisons ignore case and diacritics.
+
+Order matters. The first matching rule determines `workspace` and `open_position`.
+For `behavior` and `width_ratio`, Miri takes the first matching rule that sets
+that field. Put specific rules before broader ones.
 
 - `behavior: "ignore"`: leave matching windows alone.
 - `behavior: "float"`: keep matching windows visible but untiled.
@@ -341,6 +386,26 @@ Rules can match on `bundle_id`, `app_name`, or `title_contains`.
 - `workspace`: open on a specific Miri workspace.
 - `open_position`: `intelligent`, `before_active`, `after_active`, or `end`.
   Overrides `new_window_position` for matching windows; omit it to use the global setting.
+
+For example, this complete file keeps Finder unmanaged and opens Terminal
+windows at the end of workspace 2 at half width. Other apps use the global
+placement setting.
+
+```json
+{
+  "default_width_ratio": 0.67,
+  "new_window_position": "intelligent",
+  "rules": [
+    { "bundle_id": "com.apple.finder", "behavior": "ignore" },
+    {
+      "bundle_id": "com.apple.Terminal",
+      "workspace": 2,
+      "open_position": "end",
+      "width_ratio": 0.5
+    }
+  ]
+}
+```
 
 ## Recovery And Persistence
 
@@ -367,7 +432,26 @@ and a current full rescan. See the
 - `persist_layout`: persist layout and logical Space state.
 - `state_path`: override the path for `layout.json`; `logical-spaces.json` is
   stored next to it.
-- `debug_logging`: write debug logs to `~/.config/miri/debug.log`.
+- `debug_logging`: enable [diagnostic logs](troubleshooting.md#debug-logs).
+  Logs may include window titles. Disable logging after troubleshooting.
+
+### App rescans
+
+- `ax_created_placeholder_probe_cooldown_ms`: per-app cooldown for short
+  placeholder-window probes after an already-tracked app emits a tiny
+  `AXCreated` placeholder. `0` disables this rate limit.
+- `active_rescan_enabled`: reliability mode for apps that miss useful
+  Accessibility window events. When enabled and a listed bundle is present in
+  the tiled layout, miri runs targeted per-PID rescans once per second and on
+  user input until that bundle is gone. It is enabled by default for better
+  stale-window recovery. This is only a mitigation for broken app Accessibility
+  behavior; apps that miss lifecycle events or report stale AX frames can still
+  behave unpredictably while tiled.
+- `active_rescan_bundle_ids`: bundle IDs that trigger active rescans. The
+  default list includes `notion.id`. Disable active rescans to reduce idle CPU
+  and battery use; if a disabled app still causes stale-window trouble, prefer
+  adding that app to window rules with `behavior: "ignore"` so miri does not
+  tile it.
 
 ## Menu Bar
 

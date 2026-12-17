@@ -1,5 +1,28 @@
 # Troubleshooting
 
+[Opening Miri](#opening-a-downloaded-build) · [Permissions](#permissions) · [Wake recovery](#miri-appears-paused-after-unlock-or-wake) · [Missing windows](#window-did-not-tile) · [Restored windows](#restoring-a-hidden-or-minimized-window) · [Debug logs](#debug-logs)
+
+## Opening a downloaded build
+
+Release builds are ad-hoc signed, not notarized by Apple. Drag **Miri.app**
+into **Applications** before launching it. If macOS blocks an unverified
+app, check that you downloaded it from [Miri's releases](https://github.com/dimixar/miri/releases).
+Only if you trust that build, try **System Settings → Privacy & Security → Open
+Anyway** after the blocked launch.
+
+If the download is quarantined, the following alternative removes the quarantine
+attribute from that installed copy of Miri only. Do not use it to bypass a
+malware warning or open an unexpected download.
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Miri.app
+open /Applications/Miri.app
+```
+
+If a replacement build appears not to start, check the menu bar and quit any
+previous instance, including one running from a terminal. Only one copy of Miri
+can run per user.
+
 ## System And Build Requirements
 
 miri requires macOS 26 or newer, including when animations are disabled. Source
@@ -33,25 +56,24 @@ permissions to that terminal app rather than to a packaged `Miri.app`.
 
 ## Debug Logs
 
-Set this in config:
+Enable **Settings → Advanced → Debug logging** or set `"debug_logging": true`
+in the [active config](configuration.md#which-file-is-active). Reproduce the
+issue, note the time and affected app, then disable logging. Miri replaces the
+log once it grows past 8 MiB, so save the relevant lines promptly.
 
-```json
-{
-  "debug_logging": true
-}
-```
+**Review logs before sharing.** They can contain app names and window titles,
+including document names and browser tabs. Redact private information and share
+only the lines around the incident.
 
-Logs are written to:
-
-```text
-~/.config/miri/debug.log
-```
-
-Useful commands:
+The file is `$XDG_CONFIG_HOME/miri/debug.log` if that variable is set for Miri,
+otherwise `~/.config/miri/debug.log`. `MIRI_CONFIG` does not move the log.
+Set `log` once in your terminal for the commands below. If you launched Miri
+from Finder, its environment may differ from your shell's; use Miri's path.
 
 ```bash
-tail -n 300 ~/.config/miri/debug.log
-rg "window discovered|reconciliation (deferred|admitted)|snapshot|layout request=" ~/.config/miri/debug.log
+log="${XDG_CONFIG_HOME:-$HOME/.config}/miri/debug.log"
+tail -n 300 "$log"
+grep -E 'window discovered|reconciliation (deferred|admitted)|snapshot|layout request=' "$log"
 ```
 
 ## An Unresponsive App Does Not Move
@@ -70,7 +92,7 @@ change.
 With debug logging enabled, check:
 
 ```bash
-rg "ax operation=.*disposition=" ~/.config/miri/debug.log
+grep -E 'ax operation=.*disposition=' "$log"
 ```
 
 A discovery timeout preserves known window state instead of treating the app's
@@ -106,7 +128,7 @@ model.
 Check the recovery sequence:
 
 ```bash
-rg "session state|layout tracking|session recovery|malformed ax-windows" ~/.config/miri/debug.log
+grep -E 'session state|layout tracking|session recovery|malformed ax-windows' "$log"
 ```
 
 Expected lines include:
@@ -127,7 +149,7 @@ the independent Carbon recovery path.
 Check for the app in the log:
 
 ```bash
-rg "App Name|bundle.id|AXCreated|window discovered|app launch settling" ~/.config/miri/debug.log
+grep -E 'App Name|bundle.id|AXCreated|window discovered|app launch settling' "$log"
 ```
 
 Common causes:
@@ -152,6 +174,40 @@ If a previously accepted window disappears from only one launch-settling scan,
 miri logs `preserving launch-settling window` and waits through a short grace
 period before treating the absence as authoritative. This avoids layout churn
 from one transiently incomplete Accessibility enumeration.
+
+## Restoring a hidden or minimized window
+
+**The window returned in a different position.** With [intelligent placement](configuration.md#window-placement),
+Miri keeps the column's width but chooses its position from the windows fully
+visible **when it returns**. A partially visible window from the same app does
+not count. A row can rejoin a surviving stack. Restoring a window is different
+from restoring a saved layout at startup.
+
+**The app is active but the window is still offscreen, or the wrong window has
+focus.** Select the intended window in the app's **Window** menu if available.
+If it still does not appear, choose **Rescan Windows** in Miri's menu bar. Check
+**Settings → Layout → New windows** and the app's **Window Rules** for a fixed
+position, workspace, or an ignore rule. An existing `after_active` setting does
+not change automatically on upgrade.
+
+If this recurs, enable [debug logs](#debug-logs) and reproduce it once. Note
+whether you restored from the Dock, switched apps, or unhid the whole app.
+
+```bash
+grep -E 'restore focus probe|full scan preserved strip|circuitOpen|retryAfter|focus adopted' "$log" | tail -n 60
+```
+
+- `restore focus probe` means Miri asked the frontmost app which window actually
+  has focus. A successful read alone does not mean the window was adopted.
+- `circuitOpen` or a positive `retryAfter` means Miri is limiting calls to an
+  unresponsive app. `full scan preserved strip` means an unchanged scan left the
+  layout alone while waiting for the frontmost app.
+- `focus adopted` identifies the workspace and column selected when focus changed.
+  A background scan finding a window is not a request to give it focus.
+
+See [focus tracking](window-discovery-and-reconciliation.md#focus-tracking-fallback)
+for the event sequence. You don't need to delete saved layouts to troubleshoot
+an individual restore.
 
 ## Window Stayed In Layout After Closing
 
@@ -240,7 +296,7 @@ mouse-button presses, Command+Backtick, and Command+Tab.
 Enable debug logging and check for:
 
 ```bash
-rg "AXFocusedWindowChanged|AXMainWindowChanged|focused-window-probe|ax observer registration failed|focus adopted" ~/.config/miri/debug.log
+grep -E 'AXFocusedWindowChanged|AXMainWindowChanged|focused-window-probe|ax observer registration failed|focus adopted' "$log"
 ```
 
 - `focus adopted reason=focused-window-probe:mouse-down` confirms mouse fallback.
@@ -257,8 +313,9 @@ rg "AXFocusedWindowChanged|AXMainWindowChanged|focused-window-probe|ax observer 
 - `ax observer registration failed` identifies an app for which notification
   registration itself failed.
 
-No `focus adopted` line is expected when an ordinary fallback probe finds an
-unmanaged window. Ordinary same-app probes may avoid a redundant projection,
+A fresh read can admit a new or returning tile before the next full scan. An
+ignored window or a stale read does not trigger adoption. Ordinary same-app
+probes may avoid a redundant projection,
 but `NSWorkspaceDidActivate` and its settle probe intentionally re-project an
 already-active logical column so Cmd-Tab reveals a parked or stale projection.
 
@@ -268,7 +325,7 @@ Normal quit closes new AX admission, quiesces old PID lanes, and restores tiled
 frames independently with a three-second global deadline. Useful log lines are:
 
 ```bash
-rg "termination restoration|termination preparation" ~/.config/miri/debug.log
+grep -E 'termination restoration|termination preparation' "$log"
 ```
 
 A successful normal restore removes the temporary exit snapshot and watcher. If
@@ -285,7 +342,7 @@ verbose and can create extra I/O.
 Then check for repeated work:
 
 ```bash
-rg "source=scan|reconciliation (deferred|admitted)|layout request=|snapshot tick" ~/.config/miri/debug.log
+grep -E 'source=scan|reconciliation (deferred|admitted)|layout request=|snapshot tick' "$log"
 ```
 
 Things to look for:

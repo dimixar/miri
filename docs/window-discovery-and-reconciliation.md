@@ -90,10 +90,12 @@ applied and adopts the frontmost application's final focused window afterward.
 
 ## Intelligent strip placement
 
-With `new_window_position: intelligent`, ordinary opens use the strip as it was
-before discovery. Only fully visible windows can supply an app match. The
-focused app wins ties; otherwise the most recently focused visible match wins.
-Without a match, the new window takes the focused position. Edge windows move
+With [intelligent placement](configuration.md#window-placement), ordinary opens
+use the strip as it was before discovery. Only fully visible columns can supply
+an app match. The focused matching column wins; otherwise the most recently
+focused visible match wins, then the first visible match in strip order. Without
+a match, the new window takes the fully visible focused position. If neither
+anchor is available, Miri inserts after the active column. Edge windows move
 outward. At the center, the previous window moves left for a matching app and
 right for another app. The direction reverses if that avoids splitting a group
 of adjacent windows. Existing windows never change relative order.
@@ -326,7 +328,8 @@ authority generation and is validated against the current frontmost PID.
 
 ## Debug Signals
 
-Useful log lines in `~/.config/miri/debug.log`:
+See [debug logs](troubleshooting.md#debug-logs) for the path, privacy guidance,
+and commands. Useful events include:
 
 - `raw ax window source=...`: AX snapshot details captured off the main actor
   before filtering.
